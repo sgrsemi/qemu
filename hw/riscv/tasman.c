@@ -204,6 +204,7 @@ static void tasman_cpu_init(Object *obj)
     RISCVCPU *cpu = RISCV_CPU(obj);
 
     riscv_cpu_set_misa_ext(&cpu->env, RVI | RVM | RVA | RVU);
+    cpu->cfg.tasman_rae = true;
     cpu->cfg.smpu = false;
     cpu->cfg.ext_smrnmi = false;
     cpu->cfg.ext_smdbltrp = false;

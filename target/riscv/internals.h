@@ -22,6 +22,8 @@
 #include "hw/registerfields.h"
 #include "exec/memop.h"
 
+bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra);
+
 /*
  * The current MMU Modes are:
  *  - U                 0b000

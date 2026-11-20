@@ -464,6 +464,25 @@ static const VMStateDescription vmstate_mseccfg = {
     }
 };
 
+static bool tasman_rae_needed(void *opaque)
+{
+    RISCVCPU *cpu = opaque;
+
+    return cpu->cfg.tasman_rae;
+}
+
+static const VMStateDescription vmstate_tasman_rae = {
+    .name = "cpu/tasman-rae",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = tasman_rae_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(env.tasman_rae_vcsr, RISCVCPU, 12),
+        VMSTATE_UINT32(env.tasman_rae_acc, RISCVCPU),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 const VMStateDescription vmstate_riscv_cpu = {
     .name = "cpu",
     .version_id = 10,
@@ -542,6 +561,7 @@ const VMStateDescription vmstate_riscv_cpu = {
         &vmstate_elp,
         &vmstate_ssp,
         &vmstate_mseccfg,
+        &vmstate_tasman_rae,
         NULL
     }
 };

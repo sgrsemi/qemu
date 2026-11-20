@@ -26,7 +26,15 @@ ADCs and GPIO are unimplemented MMIO stubs; accesses can be logged with
 ``-d unimp``. In particular, firmware requiring those peripherals to
 perform operations or change status may not run to completion.
 
-The standard ISA extensions from the Tasman SDK are enabled. Nuclei
-NICE instructions use the existing QEMU NICE implementation and plugin
-dispatch; custom instructions without a matching implementation or
-plugin raise an illegal-instruction exception.
+The standard ISA extensions from the Tasman SDK are enabled. The Tasman
+RAE model implements scalar add, subtract, multiply, divide, integer/float
+conversion, comparison, multiply-accumulate and accumulator load, as well
+as VCSR and bank allocation/conflict operations. Floating-point arithmetic
+uses SoftFloat and is not bit-exact with the hardware. Scalar rounding
+modes 0 through 4 are supported; modes 5 through 7 raise an illegal
+instruction when arithmetic is attempted.
+
+Vector operations, reduction, FFT and sine/cosine are not implemented.
+These encodings fall through to the existing NICE plugin dispatch; without
+a matching handler they raise an illegal-instruction exception. VCSR status
+and interrupts do not model an asynchronous accelerator.

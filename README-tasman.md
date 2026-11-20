@@ -51,8 +51,9 @@ cp -R "$EXISTING_QEMU/subprojects/berkeley-testfloat-3" "$SRC/subprojects/berkel
 Do not overwrite or remove existing subprojects belonging to someone
 else. Alternatively, obtain the revisions specified by the wraps using
 the project's normal subproject setup. The temporary copies used for this
-build were removed after testing; restore the dependencies before
-reconfiguring or rebuilding this checkout.
+build were removed after the original tests. They were restored again for
+the RAE instruction build; if they are absent, restore the dependencies
+before reconfiguring or rebuilding this checkout.
 
 The first Python environment could not import `distlib.version` from its
 vendored pip. Installing `distlib` in the build's generated `pyvenv` did
@@ -205,6 +206,16 @@ subprojects were removed after the checks.
 
 ## Extending NICE instructions
 
+The Tasman CPU currently implements scalar RAE arithmetic, scalar
+accumulator operations, VCSR access and bank allocation/conflict checks
+in [`nice_helper.c`](target/riscv/nice_helper.c). Its state is reset and
+migrated with the CPU. Scalar floating-point arithmetic uses SoftFloat
+and is an approximation of the RAE hardware; rounding modes 5--7 are
+not implemented and cause an illegal instruction for scalar arithmetic.
+Vector operations, reductions, FFT, sine/cosine and accelerator timing
+and interrupts are not implemented. See
+[the board documentation](docs/system/riscv/tasman.rst).
+
 The emulator has two paths:
 
 * Built-in instruction patterns in
@@ -213,8 +224,10 @@ The emulator has two paths:
   helpers such as [`nice_helper.c`](target/riscv/nice_helper.c).
 * Remaining custom opcodes reach the last decoder in
   [`translate.c`](target/riscv/translate.c), then `helper_nice` in
-  [`op_helper.c`](target/riscv/op_helper.c). Registered plugin handlers
-  are tried in order. If none handles an instruction, it traps as illegal.
+  [`op_helper.c`](target/riscv/op_helper.c). On Tasman, implemented RAE
+  encodings are handled there before registered plugin handlers. Other
+  encodings reach the plugin dispatch; if none handles an instruction,
+  it traps as illegal.
 
 For a host-library implementation, use
 [`contrib/plugins/nice.c`](contrib/plugins/nice.c) and the table API in

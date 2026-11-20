@@ -1512,6 +1512,12 @@ static void riscv_cpu_reset_hold(Object *obj)
     riscv_cpu_update_mask(env);
     cs->exception_index = RISCV_EXCP_NONE;
     env->load_res = -1;
+    if (cpu->cfg.tasman_rae) {
+        memset(env->tasman_rae_vcsr, 0, sizeof(env->tasman_rae_vcsr));
+        env->tasman_rae_vcsr[0] = 0x00010001;
+        env->tasman_rae_vcsr[4] = 1;
+        env->tasman_rae_acc = 0;
+    }
     set_default_nan_mode(1, &env->fp_status);
     env->vill = true;
 

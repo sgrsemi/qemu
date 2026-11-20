@@ -21,6 +21,7 @@
 #include "exec/exec-all.h"
 #include "exec/helper-proto.h"
 #include "exec/cpu_ldst.h"
+#include "fpu/softfloat.h"
 #include "internals.h"
 
 uint32_t nice_buf[3] = {0};
@@ -76,5 +77,138 @@ target_ulong HELPER(rowsum)(CPURISCVState *env, target_ulong rs1)
     return temp_buf[0] + temp_buf[1] + temp_buf[2];
 #endif
     return 0;
+}
+
+static float_status tasman_rae_float_status(CPURISCVState *env, uintptr_t ra)
+{
+    static const FloatRoundMode modes[] = {
+        float_round_nearest_even, float_round_to_zero, float_round_up,
+        float_round_down, float_round_ties_away,
+    };
+    unsigned int mode = env->tasman_rae_vcsr[6] & 7;
+    float_status status = { 0 };
+
+    if (mode >= ARRAY_SIZE(modes)) {
+        riscv_raise_exception(env, RISCV_EXCP_ILLEGAL_INST, ra);
+    }
+    set_default_nan_mode(true, &status);
+    set_float_rounding_mode(modes[mode], &status);
+    return status;
+}
+
+bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra)
+{
+    unsigned int op = insn & 0x7f;
+    unsigned int funct3 = extract32(insn, 12, 3);
+    unsigned int funct7 = extract32(insn, 25, 7);
+    unsigned int rd = extract32(insn, 7, 5);
+    unsigned int rs1 = extract32(insn, 15, 5);
+    unsigned int rs2 = extract32(insn, 20, 5);
+    uint32_t a = rs1 ? env->gpr[rs1] : 0;
+    uint32_t b = rs2 ? env->gpr[rs2] : 0;
+    uint32_t result;
+
+    if (funct3 != 7) {
+        return false;
+    }
+
+    if (op == 0x0b && funct7 <= 7) {
+        float_status status = tasman_rae_float_status(env, ra);
+
+        switch (funct7) {
+        case 0:
+            result = float32_add(a, b, &status);
+            break;
+        case 1:
+            result = float32_sub(a, b, &status);
+            break;
+        case 2:
+            result = float32_mul(a, b, &status);
+            break;
+        case 3:
+            result = float32_div(a, b, &status);
+            break;
+        case 4:
+            result = int32_to_float32((int32_t)a, &status);
+            break;
+        case 5:
+            result = float32_to_int32(a, &status);
+            break;
+        case 6:
+            result = -(float32_sub(a, b, &status) >> 31);
+            break;
+        case 7:
+            result = -(float32_sub(b, a, &status) >> 31);
+            break;
+        default:
+            g_assert_not_reached();
+        }
+    } else if (op == 0x2b && funct7 == 0x03) {
+        float_status status = tasman_rae_float_status(env, ra);
+
+        result = float32_mul(a, b, &status);
+        result = float32_add(result, env->tasman_rae_acc, &status);
+        env->tasman_rae_acc = result;
+    } else if (op == 0x2b && funct7 == 0x0b) {
+        env->tasman_rae_acc = a;
+        result = 0;
+    } else if (op == 0x2b && (funct7 & 7) == 7 &&
+               !(funct7 & 0x20)) {
+        unsigned int index = (funct7 >> 3) & 3;
+
+        if (index == 3) {
+            index = b & 0xff;
+        }
+        result = index < ARRAY_SIZE(env->tasman_rae_vcsr) ?
+                 env->tasman_rae_vcsr[index] : 0;
+        if (funct7 & 0x40) {
+            switch (index) {
+            case 0:
+            case 6:
+            case 7:
+            case 8:
+            case 9:
+            case 11:
+                env->tasman_rae_vcsr[index] = a;
+                break;
+            case 5:
+                env->tasman_rae_vcsr[index] = a & 0xffff;
+                break;
+            case 10:
+                env->tasman_rae_vcsr[index] &= ~a;
+                break;
+            }
+        }
+    } else if (op == 0x2b &&
+               (funct7 == 0x0e || funct7 == 0x4e ||
+                funct7 == 0x16 || funct7 == 0x56)) {
+        unsigned int bank_a, bank_b;
+
+        if (funct7 & 0x40) {
+            bank_a = a >> 16 ? (a >> 4) & 3 : a & 3;
+            bank_b = b >> 16 ? (b >> 4) & 3 : b & 3;
+        } else {
+            bank_a = (a >> 16) & 3;
+            bank_b = (b >> 8) & 3;
+        }
+        if (funct7 & 0x10) {
+            result = -((a >> 16 && (a & 15)) ||
+                       (b >> 16 && (b & 15)) || bank_a == bank_b);
+        } else {
+            unsigned int bank = (bank_a + 1) & 3;
+
+            if (bank == bank_b) {
+                bank = (bank + 1) & 3;
+            }
+            result = (env->tasman_rae_vcsr[9] & 0x1ffc) | bank;
+        }
+    } else {
+        return false;
+    }
+
+    if (rd) {
+        env->gpr[rd] = (target_ulong)(target_long)(int32_t)result;
+    }
+    return true;
 }
 

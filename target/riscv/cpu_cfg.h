@@ -188,6 +188,7 @@ struct RISCVCPUConfig {
     bool ext_xxlvqmacc;
     bool ext_xxlfbf;
     bool ext_xxlvfbf;
+    bool tasman_rae;
 
     uint32_t pmu_mask;
     uint16_t vlenb;

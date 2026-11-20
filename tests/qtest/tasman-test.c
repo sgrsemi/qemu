@@ -5,6 +5,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "libqtest.h"
 #include "qapi/qmp/qdict.h"
 #include "qapi/qmp/qlist.h"
@@ -12,6 +13,103 @@
 
 #define UART 0x40002000
 #define ECLIC_IP19 (0x18021000 + 19 * 4)
+
+#define RV_LUI(rd, imm) ((imm) | ((rd) << 7) | 0x37)
+#define RV_ADDI(rd, rs1, imm) \
+    (((imm) << 20) | ((rs1) << 15) | ((rd) << 7) | 0x13)
+#define RV_SW(rs2, rs1, off) \
+    ((((off) & 0xfe0) << 20) | ((rs2) << 20) | ((rs1) << 15) | \
+     (2 << 12) | (((off) & 0x1f) << 7) | 0x23)
+#define RV_NICE(op, fn, rd, rs1, rs2) \
+    (((uint32_t)(fn) << 25) | ((rs2) << 20) | ((rs1) << 15) | \
+     (7 << 12) | ((rd) << 7) | (op))
+
+static void test_rae_scalar(void)
+{
+    static const uint32_t program[] = {
+        RV_LUI(5, 0x20000000),
+        RV_LUI(10, 0x40000000),
+        RV_LUI(11, 0x40400000),
+        RV_NICE(0x2b, 0x03, 6, 0, 0), RV_SW(6, 5, 56),
+        RV_ADDI(12, 0, 6),
+        RV_NICE(0x2b, 0x1f, 6, 0, 12), RV_SW(6, 5, 60),
+        RV_NICE(0x0b, 0, 6, 10, 11), RV_SW(6, 5, 0),
+        RV_NICE(0x0b, 1, 6, 11, 10), RV_SW(6, 5, 4),
+        RV_NICE(0x0b, 2, 6, 10, 11), RV_SW(6, 5, 8),
+        RV_NICE(0x0b, 3, 6, 11, 10), RV_SW(6, 5, 12),
+        RV_ADDI(12, 0, 3),
+        RV_NICE(0x0b, 4, 6, 12, 0), RV_SW(6, 5, 16),
+        RV_NICE(0x0b, 5, 6, 11, 0), RV_SW(6, 5, 20),
+        RV_NICE(0x0b, 6, 6, 10, 11), RV_SW(6, 5, 24),
+        RV_NICE(0x0b, 7, 6, 10, 11), RV_SW(6, 5, 28),
+        RV_NICE(0x2b, 0x0b, 6, 10, 0),
+        RV_NICE(0x2b, 0x03, 6, 10, 11), RV_SW(6, 5, 32),
+        RV_NICE(0x2b, 0x1f, 6, 0, 0), RV_SW(6, 5, 36),
+        RV_ADDI(12, 0, 6),
+        RV_NICE(0x2b, 0x5f, 6, 12, 12),
+        RV_NICE(0x2b, 0x1f, 6, 0, 12), RV_SW(6, 5, 40),
+        RV_NICE(0x2b, 0x5f, 6, 0, 12),
+        RV_ADDI(12, 0, 1),
+        RV_ADDI(13, 0, 2),
+        RV_NICE(0x2b, 0x4e, 6, 12, 13), RV_SW(6, 5, 44),
+        RV_NICE(0x2b, 0x56, 6, 12, 12), RV_SW(6, 5, 48),
+        RV_NICE(0x0b, 0, 0, 10, 11),
+        RV_ADDI(12, 0, 6),
+        RV_ADDI(13, 0, 1),
+        RV_NICE(0x2b, 0x5f, 6, 13, 12),
+        RV_LUI(13, 0x3fc00000),
+        RV_NICE(0x0b, 5, 6, 13, 0), RV_SW(6, 5, 64),
+        RV_ADDI(6, 0, 1), RV_SW(6, 5, 52),
+        0x0000006f,
+    };
+    static const uint32_t expected[] = {
+        0x40a00000, 0x3f800000, 0x40c00000, 0x3fc00000,
+        0x40400000, 3, 0xffffffff, 0, 0x41000000,
+        0x00010001, 6, 3, 0xffffffff, 1,
+    };
+    uint32_t image[G_N_ELEMENTS(program)];
+    g_autofree char *path = NULL;
+    g_autofree char *args = NULL;
+    QTestState *qts;
+    int fd;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    for (size_t i = 0; i < G_N_ELEMENTS(program); i++) {
+        image[i] = cpu_to_le32(program[i]);
+    }
+    fd = g_file_open_tmp("tasman-rae-XXXXXX", &path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    g_assert_true(g_file_set_contents(path, (const char *)image,
+                                      sizeof(image), NULL));
+    args = g_strdup_printf("-machine tasman_emu -accel tcg -S "
+                           "-serial null -kernel %s", path);
+    qts = qtest_init(args);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    for (unsigned int i = 0; i < 300 && !qtest_readl(qts, 0x20000034); i++) {
+        g_usleep(10000);
+    }
+    for (size_t i = 0; i < G_N_ELEMENTS(expected); i++) {
+        g_assert_cmphex(qtest_readl(qts, 0x20000000 + i * 4), ==, expected[i]);
+    }
+    g_assert_cmphex(qtest_readl(qts, 0x20000038), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, 0x2000003c), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, 0x20000040), ==, 1);
+    qtest_writel(qts, 0x20000034, 0);
+    qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
+    for (unsigned int i = 0; i < 300 && !qtest_readl(qts, 0x20000034); i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmphex(qtest_readl(qts, 0x20000034), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, 0x20000038), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, 0x2000003c), ==, 0);
+    qtest_quit(qts);
+    g_assert_cmpint(unlink(path), ==, 0);
+}
 
 static void test_memory_and_uart(void)
 {
@@ -99,5 +197,6 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/tasman/memory-uart", test_memory_and_uart);
     qtest_add_func("/tasman/cpu-extensions", test_cpu_extensions);
+    qtest_add_func("/tasman/rae-scalar", test_rae_scalar);
     return g_test_run();
 }

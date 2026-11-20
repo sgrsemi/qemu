@@ -295,6 +295,8 @@ struct CPUArchState {
     /* vector coprocessor state. */
     uint64_t vreg[32 * RV_VLEN_MAX / 64] QEMU_ALIGNED(16);
     uint8_t vnice_mem[VNICE_PRIVATE_MEM_SIZE];
+    uint32_t tasman_rae_vcsr[12];
+    uint32_t tasman_rae_acc;
     target_ulong vxrm;
     target_ulong vxsat;
     target_ulong vl;
