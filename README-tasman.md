@@ -1,0 +1,300 @@
+# Tasman emulation: build, test and extension guide
+
+The `tasman_emu` machine models one Nuclei N205-based RV32 hart. Its
+memory map, boot behavior and current peripheral limitations are described
+in [the board documentation](docs/system/riscv/tasman.rst). The SDK used
+to derive the configuration was
+`/Users/huangdong/projects/sgr/sdk/builder/nuclei/SoC/tasman`.
+
+## Build performed
+
+The build was performed on macOS with Apple Clang, Ninja, Python 3.14,
+GLib and Pixman. It was an out-of-tree, `riscv32-softmmu` build with
+TCG and plugins enabled. The paths below can be changed; keep the build
+directory separate from the source directory.
+
+```sh
+export SRC=/Users/huangdong/projects/sgr/qemu-sgr
+export BUILD=/Users/huangdong/.copilot/session-state/e7263277-ff3c-4c68-a517-2aaba945e63e/files/tasman-build
+export PYENV=/Users/huangdong/.copilot/session-state/e7263277-ff3c-4c68-a517-2aaba945e63e/files/tasman-python
+export EXISTING_QEMU=/Users/huangdong/projects/sgr/qemu
+```
+
+### Dependencies and offline setup
+
+The first configure attempt with `--disable-download` failed because
+`keycodemapdb` was absent. The local checkout also lacked `dtc`,
+`berkeley-softfloat-3` and `berkeley-testfloat-3`. Matching revisions
+were available in the sibling QEMU checkout. Their commit IDs were
+checked against the corresponding `.wrap` files before copying:
+
+```sh
+git -C "$EXISTING_QEMU/subprojects/keycodemapdb" rev-parse HEAD
+git -C "$EXISTING_QEMU/subprojects/dtc" rev-parse HEAD
+git -C "$EXISTING_QEMU/subprojects/berkeley-softfloat-3" rev-parse HEAD
+git -C "$EXISTING_QEMU/subprojects/berkeley-testfloat-3" rev-parse HEAD
+cat "$SRC/subprojects/keycodemapdb.wrap" "$SRC/subprojects/dtc.wrap" \
+    "$SRC/subprojects/berkeley-softfloat-3.wrap" \
+    "$SRC/subprojects/berkeley-testfloat-3.wrap"
+```
+
+The revisions must match. Only after confirming that the destination
+directories did not exist, these copies were made:
+
+```sh
+cp -R "$EXISTING_QEMU/subprojects/keycodemapdb" "$SRC/subprojects/keycodemapdb"
+cp -R "$EXISTING_QEMU/subprojects/dtc" "$SRC/subprojects/dtc"
+cp -R "$EXISTING_QEMU/subprojects/berkeley-softfloat-3" "$SRC/subprojects/berkeley-softfloat-3"
+cp -R "$EXISTING_QEMU/subprojects/berkeley-testfloat-3" "$SRC/subprojects/berkeley-testfloat-3"
+```
+
+Do not overwrite or remove existing subprojects belonging to someone
+else. Alternatively, obtain the revisions specified by the wraps using
+the project's normal subproject setup. The temporary copies used for this
+build were removed after testing; restore the dependencies before
+reconfiguring or rebuilding this checkout.
+
+The first Python environment could not import `distlib.version` from its
+vendored pip. Installing `distlib` in the build's generated `pyvenv` did
+not persist because configure recreated that environment. A separate
+environment was therefore created, and supplied to configure:
+
+```sh
+/Users/huangdong/projects/sgr/qemu/build/pyvenv/bin/python \
+    -m venv --system-site-packages "$PYENV"
+"$PYENV/bin/python" -m pip install 'distlib<0.4'
+```
+
+`distlib` 0.3.9 was installed. Configure used its bundled Meson 1.2.3.
+An intermediate configure also failed to find system `libfdt`: with
+downloads disabled, the automatic FDT selection chose the system
+library. Selecting the already-copied internal `dtc` fixed that failure.
+
+### Configure and compile
+
+```sh
+mkdir -p "$BUILD"
+cd "$BUILD"
+"$SRC/configure" \
+    --target-list=riscv32-softmmu \
+    --disable-docs --disable-werror --disable-download \
+    --enable-fdt=internal --python="$PYENV/bin/python"
+ninja -C "$BUILD" qemu-system-riscv32 \
+    tests/qtest/tasman-test tests/qtest/boot-serial-test
+```
+
+The linker emitted macOS warnings about `-undefined error` and a
+duplicate `-lz`, but the build succeeded. Check registration with:
+
+```sh
+"$BUILD/qemu-system-riscv32" -machine help | grep tasman
+"$BUILD/qemu-system-riscv32" -cpu help | grep tasman
+```
+
+The expected names are `tasman_emu` and `nuclei-tasman`. The board is
+enabled by `CONFIG_TASMAN` in
+[`configs/devices/riscv32-softmmu/default.mak`](configs/devices/riscv32-softmmu/default.mak);
+its build selection is in [`hw/riscv/Kconfig`](hw/riscv/Kconfig) and
+[`hw/riscv/meson.build`](hw/riscv/meson.build).
+
+## Tests performed
+
+### Device and CPU tests
+
+```sh
+export QTEST_QEMU_BINARY="$BUILD/qemu-system-riscv32"
+"$BUILD/tests/qtest/tasman-test"
+"$BUILD/tests/qtest/boot-serial-test" -p /riscv32/boot-serial/tasman_emu
+```
+
+Both passed. [`tasman-test.c`](tests/qtest/tasman-test.c) checks SRAM and
+DLM accesses, UART registers, transmit output, UART-to-ECLIC interrupt
+routing, reset, the standard CPU extension properties, and the default
+stdio backend. The boot-serial test executes a small RV32 program under
+TCG, including a compressed instruction, and expects `T` on UART0.
+The tests are selected in [`tests/qtest/meson.build`](tests/qtest/meson.build).
+The CPU property test checks advertised configuration; it is not an
+instruction-by-instruction ISA compliance suite.
+
+To inspect the TCG CPU's extension string separately:
+
+```sh
+printf '%s\n' \
+  '{"execute":"qmp_capabilities"}' \
+  '{"execute":"query-cpus-fast"}' \
+  '{"execute":"qom-get","arguments":{"path":"/machine/harts/harts[0]","property":"ext"}}' \
+  '{"execute":"quit"}' |
+  "$BUILD/qemu-system-riscv32" -machine tasman_emu -display none \
+      -serial none -qmp stdio -S
+```
+
+`-serial none` prevents UART's default stdio backend from conflicting
+with QMP on stdio. The extension string includes the configured standard
+extensions; NICE uses the dispatch mechanism described below rather
+than a separate `xxlnice` CPU property.
+
+### Raw and ELF execution on stdout
+
+The following reproduces the manual smoke test without a RISC-V
+cross-compiler. It creates a raw image and a 32-bit RISC-V ELF whose
+entry point is 16 bytes past its load address. Both programs enable
+UART0, use `c.addi` to form `A`, print it and loop. The check runs with
+`-display none` and **without** an explicit `-serial` option.
+
+```sh
+export QEMU="$BUILD/qemu-system-riscv32"
+python3 - <<'PY'
+import os
+import pathlib
+import select
+import struct
+import subprocess
+import tempfile
+
+code = struct.pack("<IIIIHII", 0x400022b7, 0x00100313, 0x0062a423,
+                   0x04000313, 0x0305, 0x0062a023, 0x0000006f)
+ident = b"\x7fELF\x01\x01\x01" + bytes(9)
+ehdr = struct.pack("<16sHHIIIIIHHHHHH", ident, 2, 243, 1, 0x20000010,
+                   52, 0, 0, 52, 32, 1, 0, 0, 0)
+phdr = struct.pack("<IIIIIIII", 1, 0x100, 0x20000000, 0x20000000,
+                   16 + len(code), 16 + len(code), 5, 0x100)
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = pathlib.Path(tmp)
+    raw = root / "smoke.bin"
+    elf = root / "smoke.elf"
+    raw.write_bytes(code)
+    elf.write_bytes(ehdr + phdr + bytes(0x100 - len(ehdr) - len(phdr))
+                    + bytes(16) + code)
+    for image in (raw, elf):
+        p = subprocess.Popen(
+            [os.environ["QEMU"], "-M", "tasman_emu", "-display", "none",
+             "-kernel", str(image)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE)
+        output = b""
+        try:
+            ready, _, _ = select.select([p.stdout], [], [], 5)
+            output = os.read(p.stdout.fileno(), 1) if ready else b""
+            print(image.name, "stdout:", repr(output))
+            if output != b"A":
+                raise RuntimeError("expected A on UART0")
+        finally:
+            p.terminate()
+            _, stderr = p.communicate(timeout=5)
+            if output != b"A":
+                print(stderr.decode(errors="replace"))
+PY
+```
+
+Both images produced `A`. This tests direct raw boot at flash and ELF
+entry-point boot in SRAM, not a complete SDK application. The board also
+rejected `-m 1M`, `-smp 2`, and a nonexistent `-kernel` file with
+nonzero exit status. An existing `sifive_e` board was separately started
+and queried successfully through QMP. The existing SiFive watchdog
+qtest did **not** complete within 120 seconds and was stopped; it is
+not counted as a pass.
+
+During development, the first real firmware run exposed an instruction
+fetch fault when SMPU was disabled. A short `-d in_asm,int -D <log>`
+trace identified it; [`cpu_helper.c`](target/riscv/cpu_helper.c) now
+returns unrestricted SMPU permissions in that case. The first Tasman
+qtest also exposed an ECLIC routing issue, fixed by connecting the
+single hart directly. Temporary firmware, trace logs and copied
+subprojects were removed after the checks.
+
+## Extending NICE instructions
+
+The emulator has two paths:
+
+* Built-in instruction patterns in
+  [`insn32.decode`](target/riscv/insn32.decode) are translated by
+  [`trans_nice.c.inc`](target/riscv/insn_trans/trans_nice.c.inc) and
+  helpers such as [`nice_helper.c`](target/riscv/nice_helper.c).
+* Remaining custom opcodes reach the last decoder in
+  [`translate.c`](target/riscv/translate.c), then `helper_nice` in
+  [`op_helper.c`](target/riscv/op_helper.c). Registered plugin handlers
+  are tried in order. If none handles an instruction, it traps as illegal.
+
+For a host-library implementation, use
+[`contrib/plugins/nice.c`](contrib/plugins/nice.c) and the table API in
+[`include/qemu/nice_api.h`](include/qemu/nice_api.h). The following is
+an illustrative custom-1 encoding, **not** a claim about a Tasman
+hardware instruction:
+
+```c
+#include "nice_api.h"
+
+static uint64_t example_add(uint64_t a, uint64_t b)
+{
+    return (uint32_t)(a + b);
+}
+
+nice_def_t nice_defs[] = {
+    { .opcode_type = 0x2b, .funct7 = 0, .rs1_enc = CI_ANY,
+      .rs2_enc = CI_ANY, .funct3 = 7, .fn = (void *)example_add,
+      .call_type = CI_CALL_INT },
+    { .opcode_type = CI_TABLE_END },
+};
+```
+
+Save it as `example_nice.c`, then, on the tested macOS build:
+
+```sh
+make -C "$BUILD/contrib/plugins" libnice.so
+cc -O2 -shared -fPIC -I "$SRC/include/qemu" example_nice.c -o libexample_nice.so
+"$BUILD/qemu-system-riscv32" -M tasman_emu -display none \
+    -plugin "$BUILD/contrib/plugins/libnice.so,lib=$PWD/libexample_nice.so,verbose=on" \
+    -kernel firmware-with-custom-instruction.elf
+```
+
+The plugin and example handler were built and tested separately with
+a raw guest instruction using opcode `0x2b`, `funct7=0`, `funct3=7`
+and operands 40 and 25; the guest printed `A`. The instruction can be
+expressed by a compatible assembler as
+`.insn r 0x2b, 7, 0, t1, a0, a1`. Use actual hardware encodings and
+semantics when implementing Tasman instructions. `nice_defs` must be
+exported and terminated with `CI_TABLE_END`; `funct3` encodes
+`xd/xs1/xs2`. Handler signatures, matching, pair-register behavior
+and other call types are documented in the API header. The Tasman
+CPU has no F or V extension, so floating-point and vector handlers
+cannot be assumed usable on this machine.
+
+Built-in decoders run before plugin dispatch and cannot be overridden
+by the plugin. For instructions requiring architectural state, memory
+accesses, exceptions or behavior not expressible through this plugin
+API, implement and test the decoder/translator/helper in QEMU instead.
+Avoid overlapping patterns; test valid operands, boundaries, reset and
+illegal/unhandled encodings. The plugin API also permits a custom
+callback via `qemu_plugin_register_nice_handler()` in
+[`qemu-plugin.h`](include/qemu/qemu-plugin.h).
+
+## Extending peripheral models
+
+[`tasman.c`](hw/riscv/tasman.c) contains the memory map, `tasman_uart`
+and the table of unimplemented MMIO devices. Use the SDK register
+headers, drivers and board memory description as the reference; confirm
+reset values, access widths, side effects and interrupt assignments
+against the hardware specification when available.
+
+1. Select one stub (SYSC, FMC, SPI, WDT, RFPLL, UARTX0, ADC1/2 or
+   GPIO); run firmware with `-d unimp` to identify accesses.
+2. Implement a QOM `SysBusDevice` with a `MemoryRegionOps` read/write
+   interface, explicit reset state and the correct region size and byte
+   order. Use the existing UART model as a starting point, but do not
+   assume its stubbed behavior is hardware-accurate.
+3. If the device is moved to its own file, add it to the appropriate
+   Meson source set and select its Kconfig dependency. Replace only its
+   `create_unimplemented_device()` entry in `tasman_machine_init()`:
+   realize the device, map its MMIO range and connect its documented
+   interrupt to the ECLIC. Do not leave overlapping stub and real regions.
+4. Model state transitions, timers, FIFOs or backends as required;
+   include reset and migration state where applicable. UART RX, timing
+   and precise interrupt semantics are currently incomplete.
+5. Add focused qtests for register reads/writes, invalid access sizes,
+   reset and interrupt behavior, plus a guest boot test where useful.
+   Rebuild and rerun the targeted tests above.
+
+Update the board documentation as capabilities are completed. A zero
+returned by an unimplemented stub is not evidence that the hardware
+would behave that way.
