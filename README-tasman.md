@@ -2,9 +2,7 @@
 
 The `tasman_emu` machine models one Nuclei N205-based RV32 hart. Its
 memory map, boot behavior and current peripheral limitations are described
-in [the board documentation](docs/system/riscv/tasman.rst). The SDK used
-to derive the configuration was
-`/Users/huangdong/projects/sgr/sdk/builder/nuclei/SoC/tasman`.
+in [the board documentation](docs/system/riscv/tasman.rst).
 
 ## Build performed
 
@@ -14,10 +12,9 @@ TCG and plugins enabled. The paths below can be changed; keep the build
 directory separate from the source directory.
 
 ```sh
-export SRC=/Users/huangdong/projects/sgr/qemu-sgr
-export BUILD=/Users/huangdong/.copilot/session-state/e7263277-ff3c-4c68-a517-2aaba945e63e/files/tasman-build
-export PYENV=/Users/huangdong/.copilot/session-state/e7263277-ff3c-4c68-a517-2aaba945e63e/files/tasman-python
-export EXISTING_QEMU=/Users/huangdong/projects/sgr/qemu
+export SRC=<qemu-top>
+export BUILD=<path of qemu build>
+export PYENV=<path of pyenv>
 ```
 
 ### Dependencies and offline setup
@@ -29,10 +26,10 @@ were available in the sibling QEMU checkout. Their commit IDs were
 checked against the corresponding `.wrap` files before copying:
 
 ```sh
-git -C "$EXISTING_QEMU/subprojects/keycodemapdb" rev-parse HEAD
-git -C "$EXISTING_QEMU/subprojects/dtc" rev-parse HEAD
-git -C "$EXISTING_QEMU/subprojects/berkeley-softfloat-3" rev-parse HEAD
-git -C "$EXISTING_QEMU/subprojects/berkeley-testfloat-3" rev-parse HEAD
+git -C "$<third-party libraries>/keycodemapdb" rev-parse HEAD
+git -C "$<third-party libraries>/dtc" rev-parse HEAD
+git -C "$<third-party libraries>/berkeley-softfloat-3" rev-parse HEAD
+git -C "$<third-party libraries>/berkeley-testfloat-3" rev-parse HEAD
 cat "$SRC/subprojects/keycodemapdb.wrap" "$SRC/subprojects/dtc.wrap" \
     "$SRC/subprojects/berkeley-softfloat-3.wrap" \
     "$SRC/subprojects/berkeley-testfloat-3.wrap"
@@ -42,10 +39,10 @@ The revisions must match. Only after confirming that the destination
 directories did not exist, these copies were made:
 
 ```sh
-cp -R "$EXISTING_QEMU/subprojects/keycodemapdb" "$SRC/subprojects/keycodemapdb"
-cp -R "$EXISTING_QEMU/subprojects/dtc" "$SRC/subprojects/dtc"
-cp -R "$EXISTING_QEMU/subprojects/berkeley-softfloat-3" "$SRC/subprojects/berkeley-softfloat-3"
-cp -R "$EXISTING_QEMU/subprojects/berkeley-testfloat-3" "$SRC/subprojects/berkeley-testfloat-3"
+cp -R "$<third-party libraries>/keycodemapdb" "$SRC/subprojects/keycodemapdb"
+cp -R "$<third-party libraries>/dtc" "$SRC/subprojects/dtc"
+cp -R "$<third-party libraries>/berkeley-softfloat-3" "$SRC/subprojects/berkeley-softfloat-3"
+cp -R "$<third-party libraries>/berkeley-testfloat-3" "$SRC/subprojects/berkeley-testfloat-3"
 ```
 
 Do not overwrite or remove existing subprojects belonging to someone
@@ -61,7 +58,7 @@ not persist because configure recreated that environment. A separate
 environment was therefore created, and supplied to configure:
 
 ```sh
-/Users/huangdong/projects/sgr/qemu/build/pyvenv/bin/python \
+python \
     -m venv --system-site-packages "$PYENV"
 "$PYENV/bin/python" -m pip install 'distlib<0.4'
 ```
