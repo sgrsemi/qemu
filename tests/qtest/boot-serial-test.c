@@ -129,6 +129,16 @@ static const uint8_t kernel_stm32vldiscovery[] = {
     0x04, 0x38, 0x01, 0x40                  /* 0x40013804 = USART1 TXD */
 };
 
+static const uint8_t kernel_tasman[] = {
+    0xb7, 0x22, 0x00, 0x40, /* lui t0, 0x40002 */
+    0x13, 0x03, 0x10, 0x00, /* li t1, 1 */
+    0x23, 0xa4, 0x62, 0x00, /* sw t1, 8(t0) */
+    0x13, 0x03, 0x30, 0x05, /* li t1, 'S' */
+    0x05, 0x03,             /* c.addi t1, 1 */
+    0x23, 0xa0, 0x62, 0x00, /* sw t1, 0(t0) */
+    0x6f, 0x00, 0x00, 0x00, /* j . */
+};
+
 typedef struct testdef {
     const char *arch;       /* Target architecture */
     const char *machine;    /* Name of the machine */
@@ -181,6 +191,8 @@ static const testdef_t tests[] = {
     { "arm", "microbit", "", "T", sizeof(kernel_nrf51), kernel_nrf51 },
     { "arm", "stm32vldiscovery", "", "T",
       sizeof(kernel_stm32vldiscovery), kernel_stm32vldiscovery },
+    { "riscv32", "tasman_emu", "", "T",
+      sizeof(kernel_tasman), kernel_tasman },
 
     { NULL }
 };
