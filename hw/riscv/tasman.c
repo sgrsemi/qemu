@@ -28,6 +28,7 @@
 
 #define TYPE_TASMAN_CPU RISCV_CPU_TYPE_NAME("nuclei-tasman")
 #define TYPE_TASMAN_UART "tasman-uart"
+#define TYPE_TASMAN_SYSC "tasman-sysc"
 #define TYPE_TASMAN_MACHINE MACHINE_TYPE_NAME("tasman_emu")
 
 #define TASMAN_BOOTROM_BASE 0x00000000
@@ -42,6 +43,140 @@
 #define TASMAN_ECLIC_BASE   0x18020000
 #define TASMAN_TIMER_BASE   0x18030000
 #define TASMAN_UART_BASE    0x40002000
+#define TASMAN_SYSC_BASE    0x40000000
+
+enum {
+    SYSC_SP,
+    SYSC_LPC_CR,
+    SYSC_LPC_CR2,
+    SYSC_SMR,
+    SYSC_PMR,
+    SYSC_WTC,
+    SYSC_PMU_TRIM0,
+    SYSC_PMU_CR,
+    SYSC_CKG_CR,
+    SYSC_CKG_TRIM,
+    SYSC_REG_COUNT,
+};
+
+typedef struct TasmanSYSC {
+    SysBusDevice parent_obj;
+    MemoryRegion mmio;
+    uint32_t regs[SYSC_REG_COUNT];
+} TasmanSYSC;
+
+OBJECT_DECLARE_SIMPLE_TYPE(TasmanSYSC, TASMAN_SYSC)
+
+static int tasman_sysc_reg_index(hwaddr offset)
+{
+    switch (offset) {
+    case 0x008: return SYSC_SP;
+    case 0x010: return SYSC_LPC_CR;
+    case 0x014: return SYSC_LPC_CR2;
+    case 0x018: return SYSC_SMR;
+    case 0x01c: return SYSC_PMR;
+    case 0x020: return SYSC_WTC;
+    case 0xf00: return SYSC_PMU_TRIM0;
+    case 0xf04: return SYSC_PMU_CR;
+    case 0xf0c: return SYSC_CKG_CR;
+    case 0xf10: return SYSC_CKG_TRIM;
+    default: return -1;
+    }
+}
+
+static void tasman_sysc_reset(DeviceState *dev)
+{
+    TasmanSYSC *s = TASMAN_SYSC(dev);
+
+    memset(s->regs, 0, sizeof(s->regs));
+    s->regs[SYSC_PMU_TRIM0] = 0x01e00810;
+    s->regs[SYSC_PMU_CR] = 1;
+    s->regs[SYSC_CKG_CR] = 1;
+}
+
+static uint64_t tasman_sysc_read(void *opaque, hwaddr offset, unsigned size)
+{
+    TasmanSYSC *s = opaque;
+    int index = tasman_sysc_reg_index(offset);
+
+    if (index >= 0) {
+        return s->regs[index];
+    }
+    switch (offset) {
+    case 0x000:
+        return 0x5555aaaa;
+    case 0x004:
+    case 0x00c:
+    case 0x024:
+        return 0;
+    default:
+        qemu_log_mask(LOG_GUEST_ERROR, "tasman-sysc: invalid read 0x%"
+                      HWADDR_PRIx "\n", offset);
+        return 0;
+    }
+}
+
+static void tasman_sysc_write(void *opaque, hwaddr offset, uint64_t value,
+                              unsigned size)
+{
+    TasmanSYSC *s = opaque;
+    int index = tasman_sysc_reg_index(offset);
+
+    if (index == SYSC_SMR) {
+        uint32_t toggle = 0x88;
+
+        s->regs[index] = (value & ~toggle) |
+                         ((s->regs[index] ^ value) & toggle);
+    } else if (index >= 0) {
+        s->regs[index] = value;
+    } else if (offset != 0x000 && offset != 0x004 &&
+               offset != 0x00c && offset != 0x024) {
+        qemu_log_mask(LOG_GUEST_ERROR, "tasman-sysc: invalid write 0x%"
+                      HWADDR_PRIx "\n", offset);
+    }
+
+    if (index >= 0 && index != SYSC_SP) {
+        qemu_log_mask(LOG_UNIMP, "tasman-sysc: hardware effects of register "
+                      "write 0x%" HWADDR_PRIx " are not modeled\n", offset);
+    } else if (offset == 0x024) {
+        qemu_log_mask(LOG_UNIMP, "tasman-sysc: watchdog feed not modeled\n");
+    }
+}
+
+static const MemoryRegionOps tasman_sysc_ops = {
+    .read = tasman_sysc_read,
+    .write = tasman_sysc_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
+
+static void tasman_sysc_init(Object *obj)
+{
+    TasmanSYSC *s = TASMAN_SYSC(obj);
+
+    memory_region_init_io(&s->mmio, obj, &tasman_sysc_ops, s,
+                          TYPE_TASMAN_SYSC, 0x1000);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);
+}
+
+static const VMStateDescription vmstate_tasman_sysc = {
+    .name = TYPE_TASMAN_SYSC,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(regs, TasmanSYSC, SYSC_REG_COUNT),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static void tasman_sysc_class_init(ObjectClass *oc, void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+
+    dc->reset = tasman_sysc_reset;
+    dc->vmsd = &vmstate_tasman_sysc;
+}
 
 typedef struct TasmanUART {
     SysBusDevice parent_obj;
@@ -240,7 +375,7 @@ static void tasman_machine_init(MachineState *machine)
 {
     TasmanMachineState *s = TASMAN_MACHINE(machine);
     MemoryRegion *memory = get_system_memory();
-    DeviceState *eclic, *uart;
+    DeviceState *eclic, *uart, *sysc;
     uint64_t entry;
     ssize_t loaded;
     const char *image = machine->kernel_filename;
@@ -248,7 +383,6 @@ static void tasman_machine_init(MachineState *machine)
         const char *name;
         hwaddr base;
     } stubs[] = {
-        { "tasman.sysc",  0x40000000 },
         { "tasman.fmc",   0x40001000 },
         { "tasman.spi",   0x40003000 },
         { "tasman.wdt",   0x40004000 },
@@ -296,6 +430,10 @@ static void tasman_machine_init(MachineState *machine)
     nuclei_systimer_create(TASMAN_TIMER_BASE, 0x10000, 0, 1, eclic, 65616,
                            false);
     nuclei_iregion_create(TASMAN_IREGION_BASE, &s->harts.harts[0], false);
+
+    sysc = qdev_new(TYPE_TASMAN_SYSC);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(sysc), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(sysc), 0, TASMAN_SYSC_BASE);
 
     uart = qdev_new(TYPE_TASMAN_UART);
     qdev_prop_set_chr(uart, "chardev", serial_hd(0));
@@ -354,6 +492,12 @@ static const TypeInfo tasman_types[] = {
         .name = TYPE_TASMAN_CPU,
         .parent = TYPE_RISCV_CPU_NUCLEI_N205,
         .instance_init = tasman_cpu_init,
+    }, {
+        .name = TYPE_TASMAN_SYSC,
+        .parent = TYPE_SYS_BUS_DEVICE,
+        .instance_size = sizeof(TasmanSYSC),
+        .instance_init = tasman_sysc_init,
+        .class_init = tasman_sysc_class_init,
     }, {
         .name = TYPE_TASMAN_UART,
         .parent = TYPE_SYS_BUS_DEVICE,

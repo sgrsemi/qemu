@@ -12,6 +12,7 @@
 #include "qapi/qmp/qobject.h"
 
 #define UART 0x40002000
+#define SYSC 0x40000000
 #define ECLIC_IP19 (0x18021000 + 19 * 4)
 
 #define RV_LUI(rd, imm) ((imm) | ((rd) << 7) | 0x37)
@@ -154,6 +155,55 @@ static void test_memory_and_uart(void)
     g_assert_cmpint(unlink(path), ==, 0);
 }
 
+static void test_sysc_registers(void)
+{
+    static const struct {
+        uint32_t offset;
+        uint32_t reset;
+    } writable[] = {
+        { 0x008, 0 }, { 0x010, 0 }, { 0x014, 0 },
+        { 0x01c, 0 }, { 0x020, 0 }, { 0xf00, 0x01e00810 },
+        { 0xf04, 1 }, { 0xf0c, 1 }, { 0xf10, 0 },
+    };
+    QTestState *qts = qtest_init("-machine tasman_emu -serial null");
+
+    g_assert_cmphex(qtest_readl(qts, SYSC), ==, 0x5555aaaa);
+    g_assert_cmphex(qtest_readl(qts, SYSC + 0x0c), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, SYSC + 0x04), ==, 0);
+    for (size_t i = 0; i < G_N_ELEMENTS(writable); i++) {
+        g_assert_cmphex(qtest_readl(qts, SYSC + writable[i].offset),
+                        ==, writable[i].reset);
+        qtest_writel(qts, SYSC + writable[i].offset, 0xa5a50000 | i);
+        g_assert_cmphex(qtest_readl(qts, SYSC + writable[i].offset),
+                        ==, 0xa5a50000 | i);
+    }
+
+    qtest_writel(qts, SYSC + 0x18, 0x00000599);
+    g_assert_cmphex(qtest_readl(qts, SYSC + 0x18), ==, 0x00000599);
+    qtest_writel(qts, SYSC + 0x18, 0x00000a09);
+    g_assert_cmphex(qtest_readl(qts, SYSC + 0x18), ==, 0x00000a81);
+    qtest_writel(qts, SYSC + 0x18, 0x00000000);
+    g_assert_cmphex(qtest_readl(qts, SYSC + 0x18), ==, 0x80);
+    qtest_writel(qts, SYSC, 0);
+    qtest_writel(qts, SYSC + 0x0c, 0xffffffff);
+    qtest_writel(qts, SYSC + 0x04, 1);
+    qtest_writel(qts, SYSC + 0x24, 1);
+    g_assert_cmphex(qtest_readl(qts, SYSC), ==, 0x5555aaaa);
+    g_assert_cmphex(qtest_readl(qts, SYSC + 0x0c), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, SYSC + 0x04), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, SYSC + 0x24), ==, 0);
+    qtest_writeb(qts, SYSC + 0x1c, 0xff);
+    g_assert_cmphex(qtest_readl(qts, SYSC + 0x1c), ==, 0xa5a50003);
+
+    qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
+    g_assert_cmphex(qtest_readl(qts, SYSC + 0x18), ==, 0);
+    for (size_t i = 0; i < G_N_ELEMENTS(writable); i++) {
+        g_assert_cmphex(qtest_readl(qts, SYSC + writable[i].offset),
+                        ==, writable[i].reset);
+    }
+    qtest_quit(qts);
+}
+
 static void test_cpu_extensions(void)
 {
     static const char * const extensions[] = {
@@ -196,6 +246,7 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/tasman/memory-uart", test_memory_and_uart);
+    qtest_add_func("/tasman/sysc-registers", test_sysc_registers);
     qtest_add_func("/tasman/cpu-extensions", test_cpu_extensions);
     qtest_add_func("/tasman/rae-scalar", test_rae_scalar);
     return g_test_run();

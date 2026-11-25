@@ -19,9 +19,17 @@ their entry point; raw images are loaded and started at the flash base.
 ``-bios`` can be used instead of ``-kernel``. With no image, the CPU
 starts at the empty boot ROM. Flash contents are not persistent.
 
+The system controller at 0x40000000 implements 32-bit register read/write
+and reset values, including the clock-switch toggle bits. CHIP_ID is the
+RTL simulation ID (0x5555aaaa); REV_ID is 0 because no revision value was
+provided. Clock switching, power management, wakeup, SYSC interrupts and
+the SYSC watchdog are not modeled; the watchdog feed has no effect.
+The status register reads as zero, as in the RTL read multiplexer.
+Unmodeled register effects can be logged with ``-d unimp``.
+
 UART transmission is immediate, with an always-empty transmit FIFO.
-Its receive path and detailed timing are not implemented. The system
-controller, flash controller, SPI, watchdog, RFPLL, secondary UART,
+Its receive path and detailed timing are not implemented. The flash
+controller, SPI, watchdog, RFPLL, secondary UART,
 ADCs and GPIO are unimplemented MMIO stubs; accesses can be logged with
 ``-d unimp``. In particular, firmware requiring those peripherals to
 perform operations or change status may not run to completion.
