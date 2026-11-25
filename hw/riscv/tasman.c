@@ -107,6 +107,7 @@ static uint64_t tasman_sysc_read(void *opaque, hwaddr offset, unsigned size)
         return 0x5555aaaa;
     case 0x004:
     case 0x00c:
+        return 1700;
     case 0x024:
         return 0;
     default:
