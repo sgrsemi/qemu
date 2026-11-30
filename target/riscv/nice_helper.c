@@ -23,6 +23,10 @@
 #include "exec/cpu_ldst.h"
 #include "fpu/softfloat.h"
 #include "internals.h"
+#ifndef CONFIG_USER_ONLY
+#include "exec/cpu-common.h"
+#include <math.h>
+#endif
 
 uint32_t nice_buf[3] = {0};
 
@@ -96,6 +100,71 @@ static float_status tasman_rae_float_status(CPURISCVState *env, uintptr_t ra)
     return status;
 }
 
+#ifndef CONFIG_USER_ONLY
+static hwaddr tasman_rae_fft_addr(unsigned int base, unsigned int sample)
+{
+    unsigned int row = ((((base >> 2) + sample / 2) & 0x7ff) << 2) |
+                       (base & 3);
+
+    return 0x20000000 + row * 16 + (sample & 1) * 8;
+}
+
+static void tasman_rae_fft128(unsigned int base)
+{
+    double real[128], imag[128];
+
+    for (unsigned int i = 0; i < 128; i++) {
+        uint8_t bytes[8];
+        uint32_t bits;
+        float value;
+        unsigned int reverse = 0;
+        unsigned int coefficient = ((i >> 4) << 1) | (i & 1);
+        float window = 0.5 - 0.5 * cos(2 * M_PI * coefficient / 1024);
+
+        for (unsigned int bit = 0; bit < 7; bit++) {
+            reverse = (reverse << 1) | ((i >> bit) & 1);
+        }
+        cpu_physical_memory_read(tasman_rae_fft_addr(base, i), bytes, 8);
+        bits = ldl_le_p(bytes);
+        memcpy(&value, &bits, sizeof(value));
+        real[reverse] = (float)(value * window);
+        bits = ldl_le_p(bytes + 4);
+        memcpy(&value, &bits, sizeof(value));
+        imag[reverse] = (float)(value * window);
+    }
+
+    for (unsigned int length = 2; length <= 128; length <<= 1) {
+        for (unsigned int start = 0; start < 128; start += length) {
+            for (unsigned int j = 0; j < length / 2; j++) {
+                unsigned int a = start + j, b = a + length / 2;
+                double angle = -2 * M_PI * j / length;
+                double wr = cos(angle), wi = sin(angle);
+                double r = real[b] * wr - imag[b] * wi;
+                double im = real[b] * wi + imag[b] * wr;
+
+                real[b] = real[a] - r;
+                imag[b] = imag[a] - im;
+                real[a] += r;
+                imag[a] += im;
+            }
+        }
+    }
+
+    for (unsigned int i = 0; i < 128; i++) {
+        uint8_t bytes[8];
+        uint32_t bits;
+        float value = real[i];
+
+        memcpy(&bits, &value, sizeof(bits));
+        stl_le_p(bytes, bits);
+        value = imag[i];
+        memcpy(&bits, &value, sizeof(bits));
+        stl_le_p(bytes + 4, bits);
+        cpu_physical_memory_write(tasman_rae_fft_addr(base, i), bytes, 8);
+    }
+}
+#endif
+
 bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra)
 {
     unsigned int op = insn & 0x7f;
@@ -143,6 +212,20 @@ bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra)
         default:
             g_assert_not_reached();
         }
+    } else if (op == 0x2b && funct7 == 0x04) {
+#ifndef CONFIG_USER_ONLY
+        unsigned int base = a & 0x1fff;
+
+        if (((a >> 13) & 7) != 2 || (a >> 29) != 1 ||
+            (b >> 30) != 0 || ((b >> 8) & 0x1fff) != base ||
+            ((a >> 16) & 3) == (base & 3)) {
+            return false;
+        }
+        tasman_rae_fft128(base);
+        result = 0;
+#else
+        return false;
+#endif
     } else if (op == 0x2b && funct7 == 0x03) {
         float_status status = tasman_rae_float_status(env, ra);
 

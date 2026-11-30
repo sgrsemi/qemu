@@ -1194,7 +1194,14 @@ static bool decode_nice(DisasContext *ctx, uint32_t opcode32)
      * (raised inside the helper when no plugin handles the insn)
      * can report the correct faulting instruction.
      */
-    decode_save_opc(ctx, 0);
+     if (ctx->cfg_ptr->tasman_rae &&
+         opcode7 == 0x2b && extract32(opcode32, 12, 3) == 7 &&
+         extract32(opcode32, 25, 7) == 4) {
+         translator_io_start(&ctx->base);
+         gen_helper_nice(tcg_env, tcg_constant_i32(opcode32));
+         return do_csr_post(ctx);
+     }
+     decode_save_opc(ctx, 0);
     gen_helper_nice(tcg_env, tcg_constant_i32(opcode32));
     return true;
 }

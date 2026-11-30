@@ -74,7 +74,15 @@ uses SoftFloat and is not bit-exact with the hardware. Scalar rounding
 modes 0 through 4 are supported; modes 5 through 7 raise an illegal
 instruction when arithmetic is attempted.
 
-Vector operations, reduction, FFT and sine/cosine are not implemented.
+The RAE also supports the forward, unscaled 128-point FFT with Hann
+window used by the ADC test, when its second source equals its destination
+and its first source is in another bank. The transform reads and writes
+the destination bank synchronously; scratch-bank contents, accelerator
+timing and FFT interrupts are not modeled. It uses the RTL's 1024-point
+Hann ROM indexing, not a conventional 128-point Hann window. Host
+floating-point arithmetic is not bit-exact with the hardware.
+
+Other vector operations, reduction, FFT modes and sine/cosine are not implemented.
 These encodings fall through to the existing NICE plugin dispatch; without
 a matching handler they raise an illegal-instruction exception. VCSR status
 and interrupts do not model an asynchronous accelerator.
