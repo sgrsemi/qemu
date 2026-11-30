@@ -36,10 +36,9 @@ unimplemented MMIO stubs; accesses can be logged with ``-d unimp``.
 ADC1 at 0x43000000 and ADC2 at 0x43001000 provide 32-bit register
 interfaces for control, channel DMA configuration, status and analog
 configuration. The control register resets to 0x20; other implemented
-registers reset to zero. Status and data remain zero because conversion,
-sampling, DMA, timing and interrupts are not modeled. Status writes
-clear the DMA completion and error bits, and writes to the status or data
-register cannot generate samples.
+registers reset to zero. Without a stimulus backend, data and status
+remain zero. ADC2 remains a register-only stub, as it is unconnected in
+the board RTL.
 
 The ADC register offsets and fields are:
 
@@ -65,6 +64,71 @@ The ADC register offsets and fields are:
 Writable configuration registers retain all 32 bits, including reserved
 bits, as in the RTL write masks. Reserved offsets read zero and ignore
 writes. The previous generic storage model is not migration-compatible.
+
+ADC stimulus and DMA
+--------------------
+
+ADC1 can obtain voltages from an external process listening on a Unix
+stream socket. Start the listener first and run, for example::
+
+  qemu-system-riscv32 -M tasman_emu -kernel adc_test.elf \
+    -icount shift=5,align=off,sleep=off \
+    -global tasman-adc.stimulus=/tmp/tasman-adc.sock
+
+The ADC clock defaults to 40 MHz and the reference to 1.2 V. Override
+them using ``-global tasman-adc.clock-hz=40000000`` and
+``-global tasman-adc.vref-uv=1200000``. The reference is in microvolts;
+both values must be nonzero, and the clock cannot exceed 1 GHz. Changing
+the ADC clock does not change the CPU cycle counter.
+
+The version 1 protocol is a request/reply byte stream. All integers are
+little-endian; there is no padding. QEMU sends:
+
+* Four ASCII bytes ``TADC``, followed by three 32-bit unsigned integers:
+  version (1), count (1 through 64), and sequence number.
+* ``count`` unsigned 64-bit timestamps in nanoseconds on the QEMU virtual
+  clock, in strictly increasing order.
+
+The peer replies with four ASCII bytes ``TADR``, followed by the same
+version, count and sequence number as 32-bit unsigned integers, then
+``count`` signed 32-bit voltages in microvolts, in timestamp order. Stream
+reads and writes may be fragmented. There is one outstanding request; the
+sequence number starts at zero and wraps at 32 bits. The peer must return
+all values for that request before waiting for another request. Timestamps
+may include future samples, so a peer must be able to predict or buffer
+its waveform over the requested interval. QEMU may discard prefetched
+values after a configuration change; a peer should provide consistent
+voltages when a timestamp is requested again.
+
+QEMU waits for the complete reply before completing the first sample in
+the batch. Connection, each request write and each response read have a
+five-second host timeout. The main loop is blocked while waiting, so the
+peer must not depend on QMP requests being processed during the exchange.
+A disconnect, timeout, malformed reply or failed connection reports an error
+and stops the VM in ``io-error``; no substitute samples are generated.
+Reset closes the socket, discards buffered data and resets the sequence
+number. After an error, reset the VM and issue QMP ``cont`` to resume; the peer must
+accept a new connection. A normal VM pause retains the connection and
+buffered data. Migration is blocked while the stimulus is configured.
+Use ``-icount`` for reproducible instruction-driven virtual timestamps;
+normal TCG timing depends on host scheduling, and neither mode is
+cycle-accurate.
+
+The ideal conversion clips voltages at zero and the reference and maps
+intermediate values to ``floor(voltage * 4096 / reference)``. Buffered
+continuous mode has an eight-entry FIFO. With sign conversion enabled,
+DMA subtracts 2048 from each 12-bit code; pairs are converted to
+single-precision real values with zero imaginary components and written
+to RAE vector rows in SRAM. Channel 0 completion and error status drive
+ECLIC interrupt 24. Frame/chirp delays and row increments are modeled in
+ADC clock cycles, with sample times aligned to the ADC sampling period.
+Changes to CR other than interrupt enable and DMA pause restart the
+sampling schedule. FIFO overflow is reported as a DMA status error.
+If a completed DMA chirp has undrained, missing or an odd number of
+samples, an error is reported and sampling stops until the control
+configuration is changed. The DMA and interrupt timing are not
+cycle-exact; RAE arbitration and asynchronous FFT timing are not modeled.
+The ADC EOC status remains zero.
 
 The standard ISA extensions from the Tasman SDK are enabled. The Tasman
 RAE model implements scalar add, subtract, multiply, divide, integer/float

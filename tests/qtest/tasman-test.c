@@ -6,6 +6,8 @@
 
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
+#include "qemu/sockets.h"
+#include "qapi/error.h"
 #include "libqtest.h"
 #include "qapi/qmp/qdict.h"
 #include "qapi/qmp/qlist.h"
@@ -17,6 +19,7 @@
 #define ADC1 0x43000000
 #define ADC2 0x43001000
 #define ECLIC_IP19 (0x18021000 + 19 * 4)
+#define ECLIC_IP24 (0x18021000 + 24 * 4)
 
 #define RV_LUI(rd, imm) ((imm) | ((rd) << 7) | 0x37)
 #define RV_ADDI(rd, rs1, imm) \
@@ -70,6 +73,7 @@ static void test_mcycle_frequency(void)
         RV_BNE(9, 0, -4),
         RV_CSR(14, 0xb80, 0, 2),
         RV_SW(14, 5, 28),
+        RV_CSR(13, 0xfc2, 0, 2), RV_SW(13, 5, 36),
         RV_ADDI(12, 0, 1), RV_SW(12, 5, 32),
         0x0000006f,
     };
@@ -116,6 +120,7 @@ static void test_mcycle_frequency(void)
         g_assert_cmphex(qtest_readl(qts, 0x20000014), ==, 7);
         g_assert_cmphex(qtest_readl(qts, 0x20000018), ==, 0xffffffff);
         g_assert_cmphex(qtest_readl(qts, 0x2000001c), ==, 8);
+        g_assert_cmphex(qtest_readl(qts, 0x20000024) & 4, ==, 4);
         qtest_quit(qts);
     }
     g_assert_cmpint(unlink(path), ==, 0);
@@ -444,6 +449,233 @@ static void test_adc_registers(void)
     qtest_quit(qts);
 }
 
+typedef struct ADCStimulusServer {
+    int listener;
+    gint stop;
+    gint requests;
+    gint failure;
+    uint64_t first_time;
+    uint64_t second_time;
+} ADCStimulusServer;
+
+static bool adc_recv_all(int fd, uint8_t *buf, size_t size)
+{
+    while (size) {
+        ssize_t n = recv(fd, buf, size, 0);
+
+        if (n <= 0) {
+            return false;
+        }
+        buf += n;
+        size -= n;
+    }
+    return true;
+}
+
+static gpointer adc_stimulus_server(gpointer opaque)
+{
+    static const int32_t values[] = { -1, 0, 600000, 1200000 };
+    ADCStimulusServer *server = opaque;
+
+    while (!g_atomic_int_get(&server->stop)) {
+        GPollFD pfd = { .fd = server->listener, .events = G_IO_IN };
+        int fd;
+
+        if (g_poll(&pfd, 1, 100) <= 0) {
+            continue;
+        }
+        fd = qemu_accept(server->listener, NULL, NULL);
+        g_assert_cmpint(fd, >=, 0);
+        for (;;) {
+            uint8_t request[16 + 64 * 8];
+            uint8_t response[16 + 64 * 4];
+            unsigned int count;
+
+            if (!adc_recv_all(fd, request, 16)) {
+                break;
+            }
+            g_assert_cmpmem(request, 4, "TADC", 4);
+            g_assert_cmpuint(ldl_le_p(request + 4), ==, 1);
+            count = ldl_le_p(request + 8);
+            g_assert_cmpuint(count, >, 0);
+            g_assert_cmpuint(count, <=, 64);
+            g_assert_true(adc_recv_all(fd, request + 16, count * 8));
+            if (!g_atomic_int_get(&server->requests) && count >= 2) {
+                server->first_time = ldq_le_p(request + 16);
+                server->second_time = ldq_le_p(request + 24);
+            }
+            for (unsigned int i = 1; i < count; i++) {
+                g_assert_cmpuint(ldq_le_p(request + 16 + i * 8), >,
+                                 ldq_le_p(request + 16 + (i - 1) * 8));
+            }
+            memcpy(response, "TADR", 4);
+            memcpy(response + 4, request + 4, 12);
+            for (unsigned int i = 0; i < count; i++) {
+                stl_le_p(response + 16 + i * 4,
+                         values[i % G_N_ELEMENTS(values)]);
+            }
+            if (g_atomic_int_get(&server->failure) == 2) {
+                close(fd);
+                fd = -1;
+                break;
+            }
+            if (g_atomic_int_get(&server->failure) == 1) {
+                response[0] = 'X';
+            }
+            g_atomic_int_inc(&server->requests);
+            g_assert_cmpint(qemu_send_full(fd, response, 16 + count * 4),
+                            ==, 16 + count * 4);
+        }
+        if (fd >= 0) {
+            close(fd);
+        }
+    }
+    return NULL;
+}
+
+static void test_adc_stimulus_dma(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("tasman-adc-XXXXXX", NULL);
+    g_autofree char *path = NULL;
+    g_autofree char *args = NULL;
+    ADCStimulusServer server = { 0 };
+    GThread *thread;
+    QTestState *qts;
+    uint32_t cr = (3 << 20) | (6 << 8);
+
+    g_assert_nonnull(dir);
+    path = g_build_filename(dir, "stimulus.sock", NULL);
+    server.listener = unix_listen(path, &error_abort);
+    g_assert_cmpint(server.listener, >=, 0);
+    thread = g_thread_new("adc-stimulus", adc_stimulus_server, &server);
+    args = g_strdup_printf("-machine tasman_emu -serial null "
+                           "-global tasman-adc.stimulus=%s", path);
+    qts = qtest_init(args);
+    {
+        QDict *error = qtest_qmp_assert_failure_ref(
+            qts, "{'execute':'migrate',"
+                 "'arguments':{'uri':'tcp:127.0.0.1:1'}}");
+
+        g_assert_nonnull(strstr(qdict_get_str(error, "desc"),
+                                "external stimulus cannot be migrated"));
+        qobject_unref(error);
+    }
+
+    qtest_writel(qts, ADC1 + 4, cr | 7);
+    qtest_clock_step(qts, 100);
+    g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0x10000);
+    g_assert_cmpint(g_atomic_int_get(&server.requests), >=, 1);
+    g_assert_cmpuint(server.first_time, ==, 100);
+    g_assert_cmpuint(server.second_time, ==, 200);
+    qtest_clock_step(qts, 100);
+    g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0x10000);
+    qtest_clock_step(qts, 100);
+    g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0x10800);
+    qtest_clock_step(qts, 100);
+    g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0x10fff);
+    g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0);
+
+    qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
+    qtest_writel(qts, ADC1 + 0x2c, 2);
+    qtest_writel(qts, ADC1 + 0x30, 16);
+    qtest_writel(qts, ADC1 + 0x34, (1 << 16) | 4);
+    qtest_writel(qts, ADC1 + 4, cr | (4 << 11) | 0xe7);
+    qtest_clock_step(qts, 400);
+    g_assert_cmphex(qtest_readl(qts, ADC1 + 0x3c), ==, 0x00100001);
+    g_assert_cmphex(qtest_readb(qts, ECLIC_IP24) & 1, ==, 1);
+    g_assert_cmphex(qtest_readl(qts, 0x20000100), ==, 0xc5000000);
+    g_assert_cmphex(qtest_readl(qts, 0x20000108), ==, 0xc5000000);
+    g_assert_cmphex(qtest_readl(qts, 0x20000140), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, 0x20000148), ==, 0x44ffe000);
+    qtest_writel(qts, ADC1 + 0x3c, 1);
+    g_assert_cmphex(qtest_readb(qts, ECLIC_IP24) & 1, ==, 0);
+    qtest_clock_step(qts, 400);
+    g_assert_cmphex(qtest_readl(qts, ADC1 + 0x3c), ==, 0x00110005);
+    g_assert_cmphex(qtest_readl(qts, 0x20000110), ==, 0xc5000000);
+    g_assert_cmphex(qtest_readl(qts, 0x20000158), ==, 0x44ffe000);
+    qtest_writel(qts, ADC1 + 4, 0);
+    {
+        static const uint32_t rows[] = { 16, 17, 19, 22, 26 };
+
+        qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
+        qtest_writel(qts, ADC1 + 0x2c, G_N_ELEMENTS(rows));
+        qtest_writel(qts, ADC1 + 0x30, rows[0]);
+        qtest_writel(qts, ADC1 + 0x34, (1 << 16) | 4);
+        qtest_writel(qts, ADC1 + 0x38, 2 | (3 << 10) | (4 << 20));
+        qtest_writel(qts, ADC1 + 4, cr | (2 << 11) | 0xe7);
+        for (size_t i = 0; i < G_N_ELEMENTS(rows); i++) {
+            uint32_t status;
+
+            qtest_clock_step(qts, 200);
+            status = qtest_readl(qts, ADC1 + 0x3c);
+            g_assert_cmphex(status >> 16, ==, rows[i]);
+            g_assert_cmphex(status & 7, ==,
+                            i == G_N_ELEMENTS(rows) - 1 ? 5 : 1);
+            qtest_writel(qts, ADC1 + 0x3c, 1);
+        }
+        qtest_writel(qts, ADC1 + 4, 0);
+    }
+    for (int odd = 0; odd <= 1; odd++) {
+        qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
+        qtest_writel(qts, ADC1 + 0x2c, 1);
+        qtest_writel(qts, ADC1 + 0x30, 16);
+        qtest_writel(qts, ADC1 + 0x34, 4);
+        qtest_writel(qts, ADC1 + 4,
+                     cr | ((odd ? 3 : 4) << 11) | 0xe7 | (odd ? 0 : 8));
+        qtest_clock_step(qts, odd ? 300 : 400);
+        g_assert_cmphex(qtest_readl(qts, ADC1 + 0x3c) & 3, ==, 2);
+        g_assert_cmphex(qtest_readb(qts, ECLIC_IP24) & 1, ==, 1);
+        qtest_writel(qts, ADC1 + 4, 0);
+    }
+    for (int failure = 1; failure <= 2; failure++) {
+        QDict *response;
+
+        qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
+        g_atomic_int_set(&server.failure, failure);
+        qtest_writel(qts, ADC1 + 4, cr | 7);
+        qtest_clock_step(qts, 100);
+        response = qtest_qmp(qts, "{'execute':'query-status'}");
+        g_assert_cmpstr(qdict_get_str(qdict_get_qdict(response, "return"),
+                                     "status"), ==, "io-error");
+        qobject_unref(response);
+        g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0);
+        g_atomic_int_set(&server.failure, 0);
+        qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
+        qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+        qtest_writel(qts, ADC1 + 4, cr | 7);
+        qtest_clock_step(qts, 100);
+        g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0x10000);
+        qtest_writel(qts, ADC1 + 4, 0);
+    }
+    qtest_quit(qts);
+
+    g_free(args);
+    args = g_strdup_printf("-machine tasman_emu -serial null "
+                           "-global tasman-adc.stimulus=%s "
+                           "-global tasman-adc.clock-hz=20000000 "
+                           "-global tasman-adc.vref-uv=600000", path);
+    qts = qtest_init(args);
+    qtest_writel(qts, ADC1 + 4, cr | 7);
+    qtest_clock_step(qts, 199);
+    g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0);
+    qtest_clock_step(qts, 1);
+    g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0x10000);
+    qtest_clock_step(qts, 200);
+    g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0x10000);
+    qtest_clock_step(qts, 200);
+    g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0x10fff);
+    qtest_clock_step(qts, 200);
+    g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0x10fff);
+    qtest_quit(qts);
+
+    g_atomic_int_set(&server.stop, 1);
+    g_thread_join(thread);
+    g_assert_cmpint(g_atomic_int_get(&server.requests), >=, 3);
+    close(server.listener);
+    g_assert_cmpint(unlink(path), ==, 0);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
 static void test_cpu_extensions(void)
 {
     static const char * const extensions[] = {
@@ -488,6 +720,7 @@ int main(int argc, char **argv)
     qtest_add_func("/tasman/memory-uart", test_memory_and_uart);
     qtest_add_func("/tasman/sysc-registers", test_sysc_registers);
     qtest_add_func("/tasman/adc-registers", test_adc_registers);
+    qtest_add_func("/tasman/adc-stimulus-dma", test_adc_stimulus_dma);
     qtest_add_func("/tasman/cpu-extensions", test_cpu_extensions);
     qtest_add_func("/tasman/rae-scalar", test_rae_scalar);
     qtest_add_func("/tasman/rae-fft", test_rae_fft);

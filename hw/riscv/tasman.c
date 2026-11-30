@@ -9,6 +9,9 @@
 #include "qemu/error-report.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
+#include "qemu/host-utils.h"
+#include "qemu/sockets.h"
+#include "qemu/timer.h"
 #include "hw/boards.h"
 #include "hw/loader.h"
 #include "hw/sysbus.h"
@@ -21,8 +24,11 @@
 #include "hw/riscv/boot.h"
 #include "hw/riscv/riscv_hart.h"
 #include "migration/vmstate.h"
+#include "migration/blocker.h"
 #include "target/riscv/cpu.h"
+#include "fpu/softfloat.h"
 #include "chardev/char-fe.h"
+#include "sysemu/runstate.h"
 #include "sysemu/sysemu.h"
 #include "elf.h"
 
@@ -47,6 +53,7 @@
 #define TASMAN_SYSC_BASE    0x40000000
 #define TASMAN_ADC1_BASE    0x43000000
 #define TASMAN_ADC2_BASE    0x43001000
+#define TASMAN_MCFG_INFO_ECLIC (1 << 2)
 
 /* Byte offsets in the SYSC MMIO region, matching the RTL register definitions. */
 enum {
@@ -384,10 +391,375 @@ enum {
 typedef struct TasmanADC {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
+    qemu_irq irq;
     uint32_t regs[ADC_REG_COUNT];
+    bool connected;
+    char *stimulus;
+    uint32_t clock_hz;
+    uint32_t vref_uv;
+    Error *migration_blocker;
+    int socket;
+    QEMUTimer timer;
+    int64_t epoch_ns;
+    uint64_t cycle;
+    uint32_t period;
+    uint32_t samples;
+    uint32_t transferred;
+    uint32_t chirps;
+    uint32_t row;
+    uint32_t increment_index;
+    uint16_t fifo[8];
+    uint8_t fifo_head;
+    uint8_t fifo_count;
+    int16_t first;
+    uint16_t last;
+    bool failed;
+    uint32_t sequence;
+    uint32_t buffered;
+    uint32_t buffer_pos;
+    int32_t voltage[64];
 } TasmanADC;
 
 OBJECT_DECLARE_SIMPLE_TYPE(TasmanADC, TASMAN_ADC)
+
+enum {
+    ADC_EN = 1 << 0,
+    ADC_CONT = 1 << 1,
+    ADC_BUF = 1 << 2,
+    ADC_DMA_PAUSE = 1 << 3,
+    ADC_SEXT = 1 << 5,
+    ADC_DMA_EN = 1 << 6,
+    ADC_IE = 1 << 7,
+};
+
+static void tasman_adc_update_irq(TasmanADC *s)
+{
+    qemu_set_irq(s->irq, !!((s->regs[ADC_CR] & ADC_IE) &&
+                            (s->regs[ADC_CH0_STATUS] & 3)));
+}
+
+static void tasman_adc_disconnect(TasmanADC *s)
+{
+    if (s->socket >= 0) {
+        close(s->socket);
+        s->socket = -1;
+    }
+    s->buffered = s->buffer_pos = 0;
+}
+
+static bool tasman_adc_socket_wait(int fd, bool write, int64_t deadline)
+{
+    GPollFD pfd = { .fd = fd, .events = write ? G_IO_OUT : G_IO_IN };
+
+    for (;;) {
+        int64_t remaining = deadline - g_get_monotonic_time();
+        int ret;
+
+        if (remaining <= 0) {
+            errno = ETIMEDOUT;
+            return false;
+        }
+        ret = qemu_poll_ns(&pfd, 1, remaining * 1000);
+        if (ret > 0) {
+            return true;
+        }
+        if (ret == 0) {
+            errno = ETIMEDOUT;
+            return false;
+        }
+        if (errno != EINTR) {
+            return false;
+        }
+    }
+}
+
+static int tasman_adc_connect(const char *path, Error **errp)
+{
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    int fd, result, socket_errno;
+    socklen_t len = sizeof(socket_errno);
+
+    if (strlen(path) >= sizeof(addr.sun_path)) {
+        error_setg(errp, "tasman-adc: stimulus socket path is too long");
+        return -1;
+    }
+    g_strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
+    fd = qemu_socket(PF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        error_setg_errno(errp, errno, "tasman-adc: cannot create socket");
+        return -1;
+    }
+    if (qemu_socket_try_set_nonblock(fd) < 0) {
+        goto fail;
+    }
+    result = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (result < 0 && errno == EINPROGRESS) {
+        if (!tasman_adc_socket_wait(fd, true, g_get_monotonic_time() +
+                                             5000000)) {
+            goto fail;
+        }
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_errno, &len) < 0) {
+            goto fail;
+        }
+        if (socket_errno) {
+            errno = socket_errno;
+            goto fail;
+        }
+    } else if (result < 0) {
+        goto fail;
+    }
+    return fd;
+
+fail:
+    error_setg_errno(errp, errno, "tasman-adc: cannot connect to '%s'", path);
+    close(fd);
+    return -1;
+}
+
+static bool tasman_adc_socket_io(int fd, uint8_t *buf, size_t size, bool write)
+{
+    int64_t deadline = g_get_monotonic_time() + 5000000;
+
+    while (size) {
+        ssize_t n;
+
+        if (!tasman_adc_socket_wait(fd, write, deadline)) {
+            return false;
+        }
+        n = write ? send(fd, buf, size, 0) : recv(fd, buf, size, 0);
+        if (n <= 0) {
+            if (n < 0 && (errno == EINTR || errno == EAGAIN ||
+                          errno == EWOULDBLOCK)) {
+                continue;
+            }
+            return false;
+        }
+        buf += n;
+        size -= n;
+    }
+    return true;
+}
+
+static int64_t tasman_adc_time(TasmanADC *s, uint64_t cycle)
+{
+    return s->epoch_ns + muldiv64(cycle, NANOSECONDS_PER_SECOND, s->clock_hz);
+}
+
+static bool tasman_adc_stimulus(TasmanADC *s, uint16_t *sample)
+{
+    if (s->buffer_pos == s->buffered) {
+        uint8_t request[16 + 64 * 8];
+        uint8_t response[16 + 64 * 4];
+        uint32_t count = 64;
+        uint32_t limit = (s->regs[ADC_CR] >> 11) & 0x1ff;
+        Error *err = NULL;
+
+        if (limit) {
+            count = MIN(count, limit - s->samples);
+        }
+        if (s->socket < 0) {
+            s->socket = tasman_adc_connect(s->stimulus, &err);
+            if (s->socket < 0) {
+                error_report_err(err);
+                goto fail;
+            }
+        }
+        memcpy(request, "TADC", 4);
+        stl_le_p(request + 4, 1);
+        stl_le_p(request + 8, count);
+        stl_le_p(request + 12, s->sequence);
+        for (unsigned int i = 0; i < count; i++) {
+            stq_le_p(request + 16 + i * 8,
+                     tasman_adc_time(s, s->cycle + (uint64_t)i * s->period));
+        }
+        if (!tasman_adc_socket_io(s->socket, request, 16 + count * 8, true) ||
+            !tasman_adc_socket_io(s->socket, response, 16 + count * 4, false) ||
+            memcmp(response, "TADR", 4) || ldl_le_p(response + 4) != 1 ||
+            ldl_le_p(response + 8) != count ||
+            ldl_le_p(response + 12) != s->sequence) {
+            error_report("tasman-adc: stimulus connection failed or returned "
+                         "an invalid response");
+            goto fail;
+        }
+        for (unsigned int i = 0; i < count; i++) {
+            s->voltage[i] = (int32_t)ldl_le_p(response + 16 + i * 4);
+        }
+        s->sequence++;
+        s->buffered = count;
+        s->buffer_pos = 0;
+    }
+    int32_t uv = s->voltage[s->buffer_pos++];
+
+    *sample = uv <= 0 ? 0 : (uint32_t)uv >= s->vref_uv ? 4095 :
+              (uint64_t)uv * 4096 / s->vref_uv;
+    return true;
+
+fail:
+    tasman_adc_disconnect(s);
+    s->failed = true;
+    qemu_system_vmstop_request_prepare();
+    qemu_system_vmstop_request(RUN_STATE_IO_ERROR);
+    return false;
+}
+
+static uint32_t tasman_adc_period(uint32_t cr)
+{
+    switch ((cr >> 8) & 7) {
+    case 0:
+    case 1:
+    case 2:
+        return 8;
+    case 3:
+        return 4;
+    case 4:
+        return 16;
+    case 5:
+        return 32;
+    case 6:
+        return (cr >> 20) ? (cr >> 20) + 1 : 65536;
+    default:
+        return 0;
+    }
+}
+
+static uint64_t tasman_adc_align(uint64_t cycle, uint32_t period)
+{
+    return ((cycle + period - 1) / period) * period;
+}
+
+static void tasman_adc_schedule(TasmanADC *s)
+{
+    timer_mod_ns(&s->timer, tasman_adc_time(s, s->cycle));
+}
+
+static void tasman_adc_start(TasmanADC *s)
+{
+    uint32_t cr = s->regs[ADC_CR];
+    uint64_t leading = 0;
+
+    timer_del(&s->timer);
+    s->buffered = s->buffer_pos = 0;
+    s->samples = s->transferred = s->chirps = 0;
+    s->row = s->regs[ADC_CH0_DST_BASE] & 0x1fff;
+    s->increment_index = 0;
+    s->period = tasman_adc_period(cr);
+    if (!s->connected || !s->stimulus || !(cr & ADC_EN) || s->failed) {
+        return;
+    }
+    if (!s->period) {
+        qemu_log_mask(LOG_GUEST_ERROR, "tasman-adc: invalid sample mode\n");
+        return;
+    }
+    s->epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (cr & ADC_DMA_EN) {
+        leading = (uint64_t)s->regs[ADC_CH0_TRFL] +
+                  (s->regs[ADC_CH0_TRCFG] >> 16) +
+                  (s->regs[ADC_CH0_TRCLT] & 0xffff) + 2;
+    }
+    s->cycle = tasman_adc_align(leading + 1, s->period);
+    tasman_adc_schedule(s);
+}
+
+static void tasman_adc_dma_drain(TasmanADC *s)
+{
+    uint32_t cr = s->regs[ADC_CR];
+    float_status status = { 0 };
+
+    while ((cr & ADC_DMA_EN) && !(cr & ADC_DMA_PAUSE) && s->fifo_count) {
+        uint16_t raw = s->fifo[s->fifo_head];
+        int32_t value = (cr & ADC_SEXT) ? (int32_t)raw - 2048 : raw;
+
+        s->fifo_head = (s->fifo_head + 1) % ARRAY_SIZE(s->fifo);
+        s->fifo_count--;
+        if (!(s->transferred & 1)) {
+            s->first = value;
+        } else {
+            uint32_t row = (s->row + (s->transferred / 2) *
+                            (s->regs[ADC_CH0_DST_INCR] & 0x1fff)) & 0x1fff;
+            uint8_t data[16];
+
+            stl_le_p(data, int32_to_float32(s->first, &status));
+            stl_le_p(data + 4, 0);
+            stl_le_p(data + 8, int32_to_float32(value, &status));
+            stl_le_p(data + 12, 0);
+            cpu_physical_memory_write(TASMAN_SRAM_BASE + row * 16,
+                                      data, sizeof(data));
+        }
+        s->transferred++;
+    }
+}
+
+static void tasman_adc_timer(void *opaque)
+{
+    TasmanADC *s = opaque;
+    uint32_t cr = s->regs[ADC_CR];
+    uint32_t limit = (cr >> 11) & 0x1ff;
+    uint16_t sample;
+
+    if (!tasman_adc_stimulus(s, &sample)) {
+        return;
+    }
+    s->last = sample;
+    if ((cr & (ADC_BUF | ADC_CONT)) == (ADC_BUF | ADC_CONT)) {
+        if (s->fifo_count < ARRAY_SIZE(s->fifo)) {
+            s->fifo[(s->fifo_head + s->fifo_count) % ARRAY_SIZE(s->fifo)] =
+                sample;
+            s->fifo_count++;
+        } else {
+            qemu_log_mask(LOG_GUEST_ERROR, "tasman-adc: sample FIFO overflow\n");
+            s->regs[ADC_CH0_STATUS] |= 2;
+        }
+    }
+    tasman_adc_dma_drain(s);
+    s->samples++;
+    if (!(cr & ADC_CONT)) {
+        return;
+    }
+    if ((cr & ADC_DMA_EN) && limit && s->samples == limit) {
+        uint32_t cfg = s->regs[ADC_CH0_TRCFG];
+        uint32_t incrx = s->regs[ADC_CH0_DST_INCRX];
+        uint32_t incr = (s->regs[ADC_CH0_DST_INCR] >> 16) & 0x1fff;
+        uint64_t gap = (s->regs[ADC_CH0_TRCLT] >> 16) +
+                       (s->regs[ADC_CH0_TRCLT] & 0xffff) + 2;
+
+        if (s->fifo_count || s->transferred != s->samples ||
+            (s->transferred & 1)) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "tasman-adc: incomplete or odd-length DMA chirp\n");
+            s->regs[ADC_CH0_STATUS] |= 2;
+            tasman_adc_update_irq(s);
+            return;
+        }
+        s->chirps++;
+        s->regs[ADC_CH0_STATUS] =
+            (s->regs[ADC_CH0_STATUS] & 0xe000ffff) |
+            (s->row << 16) | 1 |
+            (s->chirps >= (cfg & 0xffff) ? 4 : 0);
+        if (incrx && s->increment_index) {
+            incr = (incrx >> ((s->increment_index - 1) * 10)) & 0x3ff;
+        }
+        s->increment_index = (s->increment_index + 1) & 3;
+        s->row = (s->row + incr) & 0x1fff;
+        if (s->chirps >= (cfg & 0xffff)) {
+            gap += (uint64_t)s->regs[ADC_CH0_TRFT] +
+                   s->regs[ADC_CH0_TRFL] + 2;
+            s->chirps = 0;
+            s->row = s->regs[ADC_CH0_DST_BASE] & 0x1fff;
+            s->increment_index = 0;
+        }
+        s->samples = s->transferred = 0;
+        s->buffered = s->buffer_pos = 0;
+        s->cycle = tasman_adc_align(s->cycle + gap, s->period);
+    } else {
+        if (limit && s->samples == limit) {
+            s->samples = 0;
+            s->buffered = s->buffer_pos = 0;
+        }
+        s->cycle += s->period;
+    }
+    tasman_adc_update_irq(s);
+    tasman_adc_schedule(s);
+}
 
 static int tasman_adc_reg_index(hwaddr offset)
 {
@@ -411,8 +783,15 @@ static void tasman_adc_reset(DeviceState *dev)
 {
     TasmanADC *s = TASMAN_ADC(dev);
 
+    timer_del(&s->timer);
+    tasman_adc_disconnect(s);
     memset(s->regs, 0, sizeof(s->regs));
     s->regs[ADC_CR] = 1 << 5;
+    s->fifo_head = s->fifo_count = 0;
+    s->last = 0;
+    s->failed = false;
+    s->sequence = 0;
+    tasman_adc_update_irq(s);
 }
 
 static uint64_t tasman_adc_read(void *opaque, hwaddr offset, unsigned size)
@@ -422,6 +801,26 @@ static uint64_t tasman_adc_read(void *opaque, hwaddr offset, unsigned size)
 
     if (index >= 0) {
         return s->regs[index];
+    }
+    if (offset == ADC_DR_OFFSET && s->stimulus && s->connected) {
+        uint32_t cr = s->regs[ADC_CR];
+
+        if (cr & ADC_BUF) {
+            uint32_t value;
+
+            if (!s->fifo_count) {
+                return 0;
+            }
+            value = s->fifo[s->fifo_head];
+            s->fifo_head = (s->fifo_head + 1) % ARRAY_SIZE(s->fifo);
+            s->fifo_count--;
+            if (cr & ADC_SEXT) {
+                value = (value - 2048) & 0xfff;
+            }
+            return (1 << 16) | value;
+        }
+        return (cr & ADC_SEXT) && (s->last & 0x800) ?
+               s->last | 0xfffff000 : s->last;
     }
     if (offset != ADC_SR_OFFSET && offset != ADC_DR_OFFSET) {
         qemu_log_mask(LOG_GUEST_ERROR, "tasman-adc: invalid read 0x%"
@@ -439,13 +838,24 @@ static void tasman_adc_write(void *opaque, hwaddr offset, uint64_t value,
     if (index == ADC_CH0_STATUS) {
         s->regs[index] &= ~(value & 3);
     } else if (index >= 0) {
+        uint32_t old = s->regs[index];
+
         s->regs[index] = value;
-        qemu_log_mask(LOG_UNIMP, "tasman-adc: hardware effects of register "
-                      "write 0x%" HWADDR_PRIx " are not modeled\n", offset);
+        if (s->stimulus && s->connected && index == ADC_CR) {
+            if ((old ^ value) & ~(ADC_IE | ADC_DMA_PAUSE)) {
+                tasman_adc_start(s);
+            } else if ((old & ADC_DMA_PAUSE) && !(value & ADC_DMA_PAUSE)) {
+                tasman_adc_dma_drain(s);
+            }
+        } else if (!s->stimulus || !s->connected) {
+            qemu_log_mask(LOG_UNIMP, "tasman-adc: hardware effects of register "
+                          "write 0x%" HWADDR_PRIx " are not modeled\n", offset);
+        }
     } else if (offset != ADC_SR_OFFSET && offset != ADC_DR_OFFSET) {
         qemu_log_mask(LOG_GUEST_ERROR, "tasman-adc: invalid write 0x%"
                       HWADDR_PRIx "\n", offset);
     }
+    tasman_adc_update_irq(s);
 }
 
 static const MemoryRegionOps tasman_adc_ops = {
@@ -460,10 +870,49 @@ static void tasman_adc_init(Object *obj)
 {
     TasmanADC *s = TASMAN_ADC(obj);
 
+    s->socket = -1;
+    timer_init_ns(&s->timer, QEMU_CLOCK_VIRTUAL, tasman_adc_timer, s);
     memory_region_init_io(&s->mmio, obj, &tasman_adc_ops, s,
                           TYPE_TASMAN_ADC, 0x1000);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);
+    sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
 }
+
+static void tasman_adc_realize(DeviceState *dev, Error **errp)
+{
+    TasmanADC *s = TASMAN_ADC(dev);
+
+    if (!s->clock_hz || s->clock_hz > NANOSECONDS_PER_SECOND || !s->vref_uv) {
+        error_setg(errp, "tasman-adc: invalid clock frequency or reference");
+        return;
+    }
+    if (s->connected && s->stimulus) {
+        error_setg(&s->migration_blocker,
+                   "tasman-adc: external stimulus cannot be migrated");
+        if (migrate_add_blocker(&s->migration_blocker, errp) < 0) {
+            return;
+        }
+    }
+}
+
+static void tasman_adc_unrealize(DeviceState *dev)
+{
+    TasmanADC *s = TASMAN_ADC(dev);
+
+    timer_del(&s->timer);
+    tasman_adc_disconnect(s);
+    if (s->migration_blocker) {
+        migrate_del_blocker(&s->migration_blocker);
+    }
+}
+
+static Property tasman_adc_properties[] = {
+    DEFINE_PROP_BOOL("connected", TasmanADC, connected, false),
+    DEFINE_PROP_STRING("stimulus", TasmanADC, stimulus),
+    DEFINE_PROP_UINT32("clock-hz", TasmanADC, clock_hz, 40000000),
+    DEFINE_PROP_UINT32("vref-uv", TasmanADC, vref_uv, 1200000),
+    DEFINE_PROP_END_OF_LIST(),
+};
 
 static const VMStateDescription vmstate_tasman_adc = {
     .name = TYPE_TASMAN_ADC,
@@ -480,7 +929,10 @@ static void tasman_adc_class_init(ObjectClass *oc, void *data)
     DeviceClass *dc = DEVICE_CLASS(oc);
 
     dc->reset = tasman_adc_reset;
+    dc->realize = tasman_adc_realize;
+    dc->unrealize = tasman_adc_unrealize;
     dc->vmsd = &vmstate_tasman_adc;
+    device_class_set_props(dc, tasman_adc_properties);
 }
 
 static void tasman_cpu_init(Object *obj)
@@ -561,6 +1013,7 @@ static void tasman_machine_init(MachineState *machine)
                             &error_fatal);
     sysbus_realize(SYS_BUS_DEVICE(&s->harts), &error_fatal);
     s->harts.harts[0].env.mirgb_info = TASMAN_IREGION_BASE | 0xf;
+    s->harts.harts[0].env.mcfg_info |= TASMAN_MCFG_INFO_ECLIC;
 
     memory_region_init_rom(&s->bootrom, OBJECT(&s->harts), "tasman.bootrom",
                            TASMAN_BOOTROM_SIZE, &error_fatal);
@@ -590,8 +1043,11 @@ static void tasman_machine_init(MachineState *machine)
     sysbus_connect_irq(SYS_BUS_DEVICE(uart), 0,
                        nuclei_eclic_get_irq(eclic, 19, 0));
     adc = qdev_new(TYPE_TASMAN_ADC);
+    qdev_prop_set_bit(adc, "connected", true);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(adc), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(adc), 0, TASMAN_ADC1_BASE);
+    sysbus_connect_irq(SYS_BUS_DEVICE(adc), 0,
+                       nuclei_eclic_get_irq(eclic, 24, 0));
     adc = qdev_new(TYPE_TASMAN_ADC);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(adc), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(adc), 0, TASMAN_ADC2_BASE);
