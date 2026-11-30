@@ -109,19 +109,21 @@ static hwaddr tasman_rae_fft_addr(unsigned int base, unsigned int sample)
     return 0x20000000 + row * 16 + (sample & 1) * 8;
 }
 
-static void tasman_rae_fft128(unsigned int base)
+static void tasman_rae_fft(unsigned int base, unsigned int log2_length)
 {
-    double real[128], imag[128];
+    double real[256], imag[256];
+    unsigned int count = 1u << log2_length;
 
-    for (unsigned int i = 0; i < 128; i++) {
+    for (unsigned int i = 0; i < count; i++) {
         uint8_t bytes[8];
         uint32_t bits;
         float value;
         unsigned int reverse = 0;
-        unsigned int coefficient = ((i >> 4) << 1) | (i & 1);
+        unsigned int coefficient =
+            ((i >> (11 - log2_length)) << 1) | (i & 1);
         float window = 0.5 - 0.5 * cos(2 * M_PI * coefficient / 1024);
 
-        for (unsigned int bit = 0; bit < 7; bit++) {
+        for (unsigned int bit = 0; bit < log2_length; bit++) {
             reverse = (reverse << 1) | ((i >> bit) & 1);
         }
         cpu_physical_memory_read(tasman_rae_fft_addr(base, i), bytes, 8);
@@ -133,8 +135,8 @@ static void tasman_rae_fft128(unsigned int base)
         imag[reverse] = (float)(value * window);
     }
 
-    for (unsigned int length = 2; length <= 128; length <<= 1) {
-        for (unsigned int start = 0; start < 128; start += length) {
+    for (unsigned int length = 2; length <= count; length <<= 1) {
+        for (unsigned int start = 0; start < count; start += length) {
             for (unsigned int j = 0; j < length / 2; j++) {
                 unsigned int a = start + j, b = a + length / 2;
                 double angle = -2 * M_PI * j / length;
@@ -150,7 +152,7 @@ static void tasman_rae_fft128(unsigned int base)
         }
     }
 
-    for (unsigned int i = 0; i < 128; i++) {
+    for (unsigned int i = 0; i < count; i++) {
         uint8_t bytes[8];
         uint32_t bits;
         float value = real[i];
@@ -215,13 +217,14 @@ bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra)
     } else if (op == 0x2b && funct7 == 0x04) {
 #ifndef CONFIG_USER_ONLY
         unsigned int base = a & 0x1fff;
+        unsigned int length = (a >> 13) & 7;
 
-        if (((a >> 13) & 7) != 2 || (a >> 29) != 1 ||
+        if (length > 3 || (a >> 29) != 1 ||
             (b >> 30) != 0 || ((b >> 8) & 0x1fff) != base ||
             ((a >> 16) & 3) == (base & 3)) {
             return false;
         }
-        tasman_rae_fft128(base);
+        tasman_rae_fft(base, length + 5);
         result = 0;
 #else
         return false;

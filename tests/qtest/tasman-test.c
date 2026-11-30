@@ -208,15 +208,25 @@ static void test_rae_scalar(void)
     g_assert_cmpint(unlink(path), ==, 0);
 }
 
-static void test_rae_fft128(void)
+static void test_rae_fft(void)
 {
     static const uint32_t program[] = {
         RV_LUI(5, 0x20000000),
-        RV_LUI(10, 0x23024000), RV_ADDI(10, 10, 0x200),
+        RV_LUI(10, 0x23020000), RV_ADDI(10, 10, 0x200),
         RV_LUI(11, 0x20000),
         RV_NICE(0x2b, 0x04, 6, 10, 11),
         RV_ADDI(6, 0, 1), RV_SW(6, 5, 0),
         0x0000006f,
+    };
+    static const struct {
+        unsigned int count;
+        unsigned int sample;
+        unsigned int coefficient;
+    } cases[] = {
+        { 32, 16, 0 },
+        { 64, 32, 2 },
+        { 128, 16, 2 },
+        { 256, 8, 2 },
     };
     uint32_t image[G_N_ELEMENTS(program)];
     g_autofree char *path = NULL;
@@ -233,46 +243,57 @@ static void test_rae_fft128(void)
     fd = g_file_open_tmp("tasman-fft-XXXXXX", &path, NULL);
     g_assert_cmpint(fd, >=, 0);
     close(fd);
-    g_assert_true(g_file_set_contents(path, (const char *)image,
-                                      sizeof(image), NULL));
+    for (unsigned int c = 0; c < G_N_ELEMENTS(cases); c++) {
+        unsigned int count = cases[c].count;
+        unsigned int sample = cases[c].sample;
+        unsigned int coefficient = cases[c].coefficient;
+        float window0 = 0.5 - 0.5 * cos(2 * M_PI * coefficient / 1024);
+        float window1 = 0.5 - 0.5 * cos(2 * M_PI * (coefficient + 1) / 1024);
 
-    for (int mode = 0; mode < 2; mode++) {
-        g_autofree char *args = g_strdup_printf(
-            "-machine tasman_emu -accel tcg -S -serial null %s -kernel %s",
-            mode ? "-icount shift=5,align=off,sleep=off" : "", path);
-        QTestState *qts = qtest_init(args);
-        float window2 = 0.5 - 0.5 * cos(2 * M_PI * 2 / 1024);
-        float window3 = 0.5 - 0.5 * cos(2 * M_PI * 3 / 1024);
+        image[1] = cpu_to_le32(RV_LUI(10, 0x23020000 | (c << 13)));
+        g_assert_true(g_file_set_contents(path, (const char *)image,
+                                          sizeof(image), NULL));
+        for (int mode = 0; mode < 2; mode++) {
+            g_autofree char *args = g_strdup_printf(
+                "-machine tasman_emu -accel tcg -S -serial null %s -kernel %s",
+                mode ? "-icount shift=5,align=off,sleep=off" : "", path);
+            QTestState *qts = qtest_init(args);
+            uint32_t input = 0x20002000 + (sample / 2) * 64;
+            uint32_t after = 0x20002000 + (count / 2) * 64;
 
-        /* Samples 16 and 17 select ROM coefficients 2 and 3. */
-        qtest_writel(qts, 0x20002200, 0x3f800000);
-        qtest_writel(qts, 0x20002208, 0xbf000000);
-        qtest_writel(qts, 0x2000220c, 0x3e800000);
-        qtest_qmp_assert_success(qts, "{'execute':'cont'}");
-        for (int i = 0; i < 300 && !qtest_readl(qts, 0x20000000); i++) {
-            g_usleep(10000);
+            qtest_writel(qts, input, 0x3f800000);
+            qtest_writel(qts, input + 8, 0xbf000000);
+            qtest_writel(qts, input + 12, 0x3e800000);
+            qtest_writel(qts, after, 0x12345678);
+            qtest_writel(qts, 0x20002010, 0x87654321);
+            qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+            for (int i = 0; i < 300 && !qtest_readl(qts, 0x20000000); i++) {
+                g_usleep(10000);
+            }
+            g_assert_cmphex(qtest_readl(qts, 0x20000000), ==, 1);
+            for (unsigned int i = 0; i < count; i++) {
+                uint32_t addr = 0x20002000 + (i / 2) * 64 + (i & 1) * 8;
+                uint32_t bits = qtest_readl(qts, addr);
+                float real, imag;
+                double angle = -2 * M_PI * i * sample / count;
+                double angle2 = -2 * M_PI * i * (sample + 1) / count;
+                double input_real = (float)(-0.5f * window1);
+                double input_imag = (float)(0.25f * window1);
+                double expected_real = window0 * cos(angle) +
+                    input_real * cos(angle2) - input_imag * sin(angle2);
+                double expected_imag = window0 * sin(angle) +
+                    input_real * sin(angle2) + input_imag * cos(angle2);
+
+                memcpy(&real, &bits, sizeof(real));
+                bits = qtest_readl(qts, addr + 4);
+                memcpy(&imag, &bits, sizeof(imag));
+                g_assert_cmpfloat(fabs(real - expected_real), <, 1e-10);
+                g_assert_cmpfloat(fabs(imag - expected_imag), <, 1e-10);
+            }
+            g_assert_cmphex(qtest_readl(qts, after), ==, 0x12345678);
+            g_assert_cmphex(qtest_readl(qts, 0x20002010), ==, 0x87654321);
+            qtest_quit(qts);
         }
-        g_assert_cmphex(qtest_readl(qts, 0x20000000), ==, 1);
-        for (unsigned int i = 0; i < 128; i++) {
-            uint32_t addr = 0x20002000 + (i / 2) * 64 + (i & 1) * 8;
-            uint32_t bits = qtest_readl(qts, addr);
-            float real, imag;
-            double angle = -2 * M_PI * i * 16 / 128;
-            double angle2 = -2 * M_PI * i * 17 / 128;
-            double input_real = (float)(-0.5f * window3);
-            double input_imag = (float)(0.25f * window3);
-            double expected_real = window2 * cos(angle) +
-                input_real * cos(angle2) - input_imag * sin(angle2);
-            double expected_imag = window2 * sin(angle) +
-                input_real * sin(angle2) + input_imag * cos(angle2);
-
-            memcpy(&real, &bits, sizeof(real));
-            bits = qtest_readl(qts, addr + 4);
-            memcpy(&imag, &bits, sizeof(imag));
-            g_assert_cmpfloat(fabs(real - expected_real), <, 1e-10);
-            g_assert_cmpfloat(fabs(imag - expected_imag), <, 1e-10);
-        }
-        qtest_quit(qts);
     }
     g_assert_cmpint(unlink(path), ==, 0);
 }
@@ -469,7 +490,7 @@ int main(int argc, char **argv)
     qtest_add_func("/tasman/adc-registers", test_adc_registers);
     qtest_add_func("/tasman/cpu-extensions", test_cpu_extensions);
     qtest_add_func("/tasman/rae-scalar", test_rae_scalar);
-    qtest_add_func("/tasman/rae-fft128", test_rae_fft128);
+    qtest_add_func("/tasman/rae-fft", test_rae_fft);
     qtest_add_func("/tasman/mcycle-frequency", test_mcycle_frequency);
     return g_test_run();
 }
