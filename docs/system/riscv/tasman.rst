@@ -21,8 +21,8 @@ starts at the empty boot ROM. Flash contents are not persistent.
 
 The system controller at 0x40000000 implements 32-bit register read/write
 and reset values, including the clock-switch toggle bits. CHIP_ID is the
-RTL simulation ID (0x5555aaaa); REV_ID is 0 because no revision value was
-provided. Clock switching, power management, wakeup, SYSC interrupts and
+RTL simulation ID (0x5555aaaa); REV_ID is 1700.
+Clock switching, power management, wakeup, SYSC interrupts and
 the SYSC watchdog are not modeled; the watchdog feed has no effect.
 The status register reads as zero, as in the RTL read multiplexer.
 Unmodeled register effects can be logged with ``-d unimp``.

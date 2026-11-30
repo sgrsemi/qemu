@@ -127,9 +127,9 @@ static uint64_t tasman_sysc_read(void *opaque, hwaddr offset, unsigned size)
     switch (offset) {
     case MMR_OFFSET_SYSC_CHIP_ID:
         return 0x5555aaaa;
-    case MMR_OFFSET_SYSC_SR:
     case MMR_OFFSET_SYSC_REV_ID:
         return 1700;
+    case MMR_OFFSET_SYSC_SR:
     case MMR_OFFSET_SYSC_WTF:
         return 0;
     default:

@@ -263,7 +263,7 @@ static void test_sysc_registers(void)
     QTestState *qts = qtest_init("-machine tasman_emu -serial null");
 
     g_assert_cmphex(qtest_readl(qts, SYSC), ==, 0x5555aaaa);
-    g_assert_cmphex(qtest_readl(qts, SYSC + 0x0c), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, SYSC + 0x0c), ==, 1700);
     g_assert_cmphex(qtest_readl(qts, SYSC + 0x04), ==, 0);
     for (size_t i = 0; i < G_N_ELEMENTS(writable); i++) {
         g_assert_cmphex(qtest_readl(qts, SYSC + writable[i].offset),
@@ -284,7 +284,7 @@ static void test_sysc_registers(void)
     qtest_writel(qts, SYSC + 0x04, 1);
     qtest_writel(qts, SYSC + 0x24, 1);
     g_assert_cmphex(qtest_readl(qts, SYSC), ==, 0x5555aaaa);
-    g_assert_cmphex(qtest_readl(qts, SYSC + 0x0c), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, SYSC + 0x0c), ==, 1700);
     g_assert_cmphex(qtest_readl(qts, SYSC + 0x04), ==, 0);
     g_assert_cmphex(qtest_readl(qts, SYSC + 0x24), ==, 0);
     qtest_writeb(qts, SYSC + 0x1c, 0xff);
@@ -292,6 +292,8 @@ static void test_sysc_registers(void)
 
     qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
     g_assert_cmphex(qtest_readl(qts, SYSC + 0x18), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, SYSC + 0x0c), ==, 1700);
+    g_assert_cmphex(qtest_readl(qts, SYSC + 0x04), ==, 0);
     for (size_t i = 0; i < G_N_ELEMENTS(writable); i++) {
         g_assert_cmphex(qtest_readl(qts, SYSC + writable[i].offset),
                         ==, writable[i].reset);
