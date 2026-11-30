@@ -69,7 +69,9 @@ ADC stimulus and DMA
 --------------------
 
 ADC1 can obtain voltages from an external process listening on a Unix
-stream socket. Start the listener first and run, for example::
+stream socket, or on TCP when the property value is ``tcp:HOST:PORT``
+(for example ``tcp:127.0.0.1:5555`` or ``tcp:[::1]:5555``). Any other value
+is a Unix socket path. Start the listener first and run, for example::
 
   qemu-system-riscv32 -M tasman_emu -kernel adc_test.elf \
     -icount shift=5,align=off,sleep=off \

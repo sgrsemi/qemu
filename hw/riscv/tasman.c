@@ -473,26 +473,21 @@ static bool tasman_adc_socket_wait(int fd, bool write, int64_t deadline)
     }
 }
 
-static int tasman_adc_connect(const char *path, Error **errp)
+static int tasman_adc_connect_addr(int family, int socktype, int protocol,
+                                   const struct sockaddr *addr,
+                                   socklen_t addrlen)
 {
-    struct sockaddr_un addr = { .sun_family = AF_UNIX };
     int fd, result, socket_errno;
     socklen_t len = sizeof(socket_errno);
 
-    if (strlen(path) >= sizeof(addr.sun_path)) {
-        error_setg(errp, "tasman-adc: stimulus socket path is too long");
-        return -1;
-    }
-    g_strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
-    fd = qemu_socket(PF_UNIX, SOCK_STREAM, 0);
+    fd = qemu_socket(family, socktype, protocol);
     if (fd < 0) {
-        error_setg_errno(errp, errno, "tasman-adc: cannot create socket");
         return -1;
     }
     if (qemu_socket_try_set_nonblock(fd) < 0) {
         goto fail;
     }
-    result = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    result = connect(fd, addr, addrlen);
     if (result < 0 && errno == EINPROGRESS) {
         if (!tasman_adc_socket_wait(fd, true, g_get_monotonic_time() +
                                              5000000)) {
@@ -511,9 +506,77 @@ static int tasman_adc_connect(const char *path, Error **errp)
     return fd;
 
 fail:
-    error_setg_errno(errp, errno, "tasman-adc: cannot connect to '%s'", path);
+    result = errno;
     close(fd);
+    errno = result;
     return -1;
+}
+
+static int tasman_adc_connect_tcp(const char *spec, Error **errp)
+{
+    struct addrinfo hints = { .ai_socktype = SOCK_STREAM };
+    struct addrinfo *res = NULL, *ai;
+    g_autofree char *host = NULL;
+    const char *colon = strrchr(spec, ':');
+    int fd = -1, err = 0, one = 1;
+
+    if (!colon || colon == spec || !colon[1]) {
+        error_setg(errp, "tasman-adc: expected 'tcp:HOST:PORT', got '%s'",
+                   spec);
+        return -1;
+    }
+    host = g_strndup(spec, colon - spec);
+    if (host[0] == '[' && host[strlen(host) - 1] == ']') {
+        memmove(host, host + 1, strlen(host) - 2);
+        host[strlen(host) - 2] = '\0';
+    }
+    err = getaddrinfo(host, colon + 1, &hints, &res);
+    if (err) {
+        error_setg(errp, "tasman-adc: cannot resolve '%s': %s", spec,
+                   gai_strerror(err));
+        return -1;
+    }
+    err = 0;
+    for (ai = res; ai; ai = ai->ai_next) {
+        fd = tasman_adc_connect_addr(ai->ai_family, ai->ai_socktype,
+                                     ai->ai_protocol, ai->ai_addr,
+                                     ai->ai_addrlen);
+        if (fd >= 0) {
+            break;
+        }
+        err = errno;
+    }
+    freeaddrinfo(res);
+    if (fd < 0) {
+        error_setg_errno(errp, err, "tasman-adc: cannot connect to '%s'",
+                         spec);
+        return -1;
+    }
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    return fd;
+}
+
+/* "tcp:HOST:PORT" selects TCP; anything else is a Unix socket path. */
+static int tasman_adc_connect(const char *path, Error **errp)
+{
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    int fd;
+
+    if (g_str_has_prefix(path, "tcp:")) {
+        return tasman_adc_connect_tcp(path + 4, errp);
+    }
+    if (strlen(path) >= sizeof(addr.sun_path)) {
+        error_setg(errp, "tasman-adc: stimulus socket path is too long");
+        return -1;
+    }
+    g_strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
+    fd = tasman_adc_connect_addr(PF_UNIX, SOCK_STREAM, 0,
+                                 (struct sockaddr *)&addr, sizeof(addr));
+    if (fd < 0) {
+        error_setg_errno(errp, errno, "tasman-adc: cannot connect to '%s'",
+                         path);
+    }
+    return fd;
 }
 
 static bool tasman_adc_socket_io(int fd, uint8_t *buf, size_t size, bool write)
