@@ -29,10 +29,40 @@ Unmodeled register effects can be logged with ``-d unimp``.
 
 UART transmission is immediate, with an always-empty transmit FIFO.
 Its receive path and detailed timing are not implemented. The flash
-controller, SPI, watchdog, RFPLL, secondary UART,
-ADCs and GPIO are unimplemented MMIO stubs; accesses can be logged with
-``-d unimp``. In particular, firmware requiring those peripherals to
-perform operations or change status may not run to completion.
+controller, SPI, watchdog, RFPLL, secondary UART and GPIO are
+unimplemented MMIO stubs; accesses can be logged with ``-d unimp``.
+ADC1 at 0x43000000 and ADC2 at 0x43001000 provide 32-bit register
+interfaces for control, channel DMA configuration, status and analog
+configuration. The control register resets to 0x20; other implemented
+registers reset to zero. Status and data remain zero because conversion,
+sampling, DMA, timing and interrupts are not modeled. Status writes
+clear the DMA completion and error bits, and writes to the status or data
+register cannot generate samples.
+
+The ADC register offsets and fields are:
+
+* 0x000 SR: EOC [0] (read-only).
+* 0x004 CR: EN [0], CONT [1], BUF [2], DMA_PAUSE [3], CHNL [4],
+  SEXT [5], DMA_EN [6], IE [7], SMP [10:8], SMPCNT [19:11],
+  DIV [31:20].
+* 0x008 DR: ADC_OUT [15:0], DV [16] (read-only).
+* 0x020/0x024 CH0_TRFL/TRFT: frame leading/trailing [31:0].
+* 0x028 CH0_TRCLT: chirp leading [15:0], trailing [31:16].
+* 0x02c CH0_TRCFG: number of chirps [15:0], frame delay [31:16].
+* 0x030 CH0_DST_BASE: destination row [15:0].
+* 0x034 CH0_DST_INCR: sample increment [15:0], chirp increment [31:16].
+* 0x038 CH0_DST_INCRX: chirp increments [9:0], [19:10], [29:20].
+* 0x03c CH0_STATUS: transfer done [0], error [1], last chirp [2],
+  last completed base row [28:16]. Bits 0 and 1 are write-one-to-clear.
+* 0xf00 TRIM0: SAR delay [2:0], reference buffer enable [3] and trim [7:4].
+* 0xf04 ABCR: comparator input [4:0], enable [5], direction [6],
+  HPF enable [7], frequency [9:8] and gain [10], LPF enable [11],
+  PGA enable [12] and gain [14:13], test buffer select [18:16],
+  chop [19] and enable [20], D2S select [21].
+
+Writable configuration registers retain all 32 bits, including reserved
+bits, as in the RTL write masks. Reserved offsets read zero and ignore
+writes. The previous generic storage model is not migration-compatible.
 
 The standard ISA extensions from the Tasman SDK are enabled. The Tasman
 RAE model implements scalar add, subtract, multiply, divide, integer/float

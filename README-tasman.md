@@ -287,7 +287,7 @@ headers, drivers and board memory description as the reference; confirm
 reset values, access widths, side effects and interrupt assignments
 against the hardware specification when available.
 
-1. Select one stub (FMC, SPI, WDT, RFPLL, UARTX0, ADC1/2 or
+1. Select one stub (FMC, SPI, WDT, RFPLL, UARTX0 or
    GPIO); run firmware with `-d unimp` to identify accesses.
 2. Implement a QOM `SysBusDevice` with a `MemoryRegionOps` read/write
    interface, explicit reset state and the correct region size and byte

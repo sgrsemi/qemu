@@ -29,6 +29,7 @@
 #define TYPE_TASMAN_CPU RISCV_CPU_TYPE_NAME("nuclei-tasman")
 #define TYPE_TASMAN_UART "tasman-uart"
 #define TYPE_TASMAN_SYSC "tasman-sysc"
+#define TYPE_TASMAN_ADC "tasman-adc"
 #define TYPE_TASMAN_MACHINE MACHINE_TYPE_NAME("tasman_emu")
 
 #define TASMAN_BOOTROM_BASE 0x00000000
@@ -44,6 +45,8 @@
 #define TASMAN_TIMER_BASE   0x18030000
 #define TASMAN_UART_BASE    0x40002000
 #define TASMAN_SYSC_BASE    0x40000000
+#define TASMAN_ADC1_BASE    0x43000000
+#define TASMAN_ADC2_BASE    0x43001000
 
 enum {
     SYSC_SP,
@@ -335,6 +338,130 @@ static void tasman_uart_class_init(ObjectClass *oc, void *data)
     device_class_set_props(dc, tasman_uart_properties);
 }
 
+enum {
+    ADC_CR,
+    ADC_CH0_TRFL,
+    ADC_CH0_TRFT,
+    ADC_CH0_TRCLT,
+    ADC_CH0_TRCFG,
+    ADC_CH0_DST_BASE,
+    ADC_CH0_DST_INCR,
+    ADC_CH0_DST_INCRX,
+    ADC_CH0_STATUS,
+    ADC_TRIM0,
+    ADC_ABCR,
+    ADC_REG_COUNT,
+};
+
+enum {
+    ADC_SR_OFFSET = 0x00,
+    ADC_CR_OFFSET = 0x04,
+    ADC_DR_OFFSET = 0x08,
+    ADC_CH0_STATUS_OFFSET = 0x3c,
+};
+
+typedef struct TasmanADC {
+    SysBusDevice parent_obj;
+    MemoryRegion mmio;
+    uint32_t regs[ADC_REG_COUNT];
+} TasmanADC;
+
+OBJECT_DECLARE_SIMPLE_TYPE(TasmanADC, TASMAN_ADC)
+
+static int tasman_adc_reg_index(hwaddr offset)
+{
+    switch (offset) {
+    case ADC_CR_OFFSET: return ADC_CR;
+    case 0x20: return ADC_CH0_TRFL;
+    case 0x24: return ADC_CH0_TRFT;
+    case 0x28: return ADC_CH0_TRCLT;
+    case 0x2c: return ADC_CH0_TRCFG;
+    case 0x30: return ADC_CH0_DST_BASE;
+    case 0x34: return ADC_CH0_DST_INCR;
+    case 0x38: return ADC_CH0_DST_INCRX;
+    case ADC_CH0_STATUS_OFFSET: return ADC_CH0_STATUS;
+    case 0xf00: return ADC_TRIM0;
+    case 0xf04: return ADC_ABCR;
+    default: return -1;
+    }
+}
+
+static void tasman_adc_reset(DeviceState *dev)
+{
+    TasmanADC *s = TASMAN_ADC(dev);
+
+    memset(s->regs, 0, sizeof(s->regs));
+    s->regs[ADC_CR] = 1 << 5;
+}
+
+static uint64_t tasman_adc_read(void *opaque, hwaddr offset, unsigned size)
+{
+    TasmanADC *s = opaque;
+    int index = tasman_adc_reg_index(offset);
+
+    if (index >= 0) {
+        return s->regs[index];
+    }
+    if (offset != ADC_SR_OFFSET && offset != ADC_DR_OFFSET) {
+        qemu_log_mask(LOG_GUEST_ERROR, "tasman-adc: invalid read 0x%"
+                      HWADDR_PRIx "\n", offset);
+    }
+    return 0;
+}
+
+static void tasman_adc_write(void *opaque, hwaddr offset, uint64_t value,
+                             unsigned size)
+{
+    TasmanADC *s = opaque;
+    int index = tasman_adc_reg_index(offset);
+
+    if (index == ADC_CH0_STATUS) {
+        s->regs[index] &= ~(value & 3);
+    } else if (index >= 0) {
+        s->regs[index] = value;
+        qemu_log_mask(LOG_UNIMP, "tasman-adc: hardware effects of register "
+                      "write 0x%" HWADDR_PRIx " are not modeled\n", offset);
+    } else if (offset != ADC_SR_OFFSET && offset != ADC_DR_OFFSET) {
+        qemu_log_mask(LOG_GUEST_ERROR, "tasman-adc: invalid write 0x%"
+                      HWADDR_PRIx "\n", offset);
+    }
+}
+
+static const MemoryRegionOps tasman_adc_ops = {
+    .read = tasman_adc_read,
+    .write = tasman_adc_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
+
+static void tasman_adc_init(Object *obj)
+{
+    TasmanADC *s = TASMAN_ADC(obj);
+
+    memory_region_init_io(&s->mmio, obj, &tasman_adc_ops, s,
+                          TYPE_TASMAN_ADC, 0x1000);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);
+}
+
+static const VMStateDescription vmstate_tasman_adc = {
+    .name = TYPE_TASMAN_ADC,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(regs, TasmanADC, ADC_REG_COUNT),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static void tasman_adc_class_init(ObjectClass *oc, void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+
+    dc->reset = tasman_adc_reset;
+    dc->vmsd = &vmstate_tasman_adc;
+}
+
 static void tasman_cpu_init(Object *obj)
 {
     RISCVCPU *cpu = RISCV_CPU(obj);
@@ -376,7 +503,7 @@ static void tasman_machine_init(MachineState *machine)
 {
     TasmanMachineState *s = TASMAN_MACHINE(machine);
     MemoryRegion *memory = get_system_memory();
-    DeviceState *eclic, *uart, *sysc;
+    DeviceState *eclic, *uart, *sysc, *adc;
     uint64_t entry;
     ssize_t loaded;
     const char *image = machine->kernel_filename;
@@ -389,8 +516,6 @@ static void tasman_machine_init(MachineState *machine)
         { "tasman.wdt",   0x40004000 },
         { "tasman.rfpll", 0x40005000 },
         { "tasman.uartx0", 0x4000e000 },
-        { "tasman.adc1",  0x43000000 },
-        { "tasman.adc2",  0x43001000 },
         { "tasman.gpio",  0x43002000 },
     };
 
@@ -442,6 +567,12 @@ static void tasman_machine_init(MachineState *machine)
     sysbus_mmio_map(SYS_BUS_DEVICE(uart), 0, TASMAN_UART_BASE);
     sysbus_connect_irq(SYS_BUS_DEVICE(uart), 0,
                        nuclei_eclic_get_irq(eclic, 19, 0));
+    adc = qdev_new(TYPE_TASMAN_ADC);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(adc), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(adc), 0, TASMAN_ADC1_BASE);
+    adc = qdev_new(TYPE_TASMAN_ADC);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(adc), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(adc), 0, TASMAN_ADC2_BASE);
     for (size_t i = 0; i < ARRAY_SIZE(stubs); i++) {
         create_unimplemented_device(stubs[i].name, stubs[i].base, 0x1000);
     }
@@ -505,6 +636,12 @@ static const TypeInfo tasman_types[] = {
         .instance_size = sizeof(TasmanUART),
         .instance_init = tasman_uart_init,
         .class_init = tasman_uart_class_init,
+    }, {
+        .name = TYPE_TASMAN_ADC,
+        .parent = TYPE_SYS_BUS_DEVICE,
+        .instance_size = sizeof(TasmanADC),
+        .instance_init = tasman_adc_init,
+        .class_init = tasman_adc_class_init,
     }, {
         .name = TYPE_TASMAN_MACHINE,
         .parent = TYPE_MACHINE,
