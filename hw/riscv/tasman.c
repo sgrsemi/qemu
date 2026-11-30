@@ -48,6 +48,7 @@
 #define TASMAN_ADC1_BASE    0x43000000
 #define TASMAN_ADC2_BASE    0x43001000
 
+/* Byte offsets in the SYSC MMIO region, matching the RTL register definitions. */
 enum {
     MMR_OFFSET_SYSC_CHIP_ID = 0x000,
     MMR_OFFSET_SYSC_SR = 0x004,
@@ -66,16 +67,17 @@ enum {
 };
 
 enum {
-    SYSC_SP,
-    SYSC_LPC_CR,
-    SYSC_LPC_CR2,
-    SYSC_SMR,
-    SYSC_PMR,
-    SYSC_WTC,
-    SYSC_PMU_TRIM0,
-    SYSC_PMU_CR,
-    SYSC_CKG_CR,
-    SYSC_CKG_TRIM,
+    /* Dense indices into regs[]; unlike the enum above, these are not offsets. */
+    SYSC_REG_ARRAY_INDEX_SP,
+    SYSC_REG_ARRAY_INDEX_LPC_CR,
+    SYSC_REG_ARRAY_INDEX_LPC_CR2,
+    SYSC_REG_ARRAY_INDEX_SMR,
+    SYSC_REG_ARRAY_INDEX_PMR,
+    SYSC_REG_ARRAY_INDEX_WTC,
+    SYSC_REG_ARRAY_INDEX_PMU_TRIM0,
+    SYSC_REG_ARRAY_INDEX_PMU_CR,
+    SYSC_REG_ARRAY_INDEX_CKG_CR,
+    SYSC_REG_ARRAY_INDEX_CKG_TRIM,
     SYSC_REG_COUNT,
 };
 
@@ -90,16 +92,16 @@ OBJECT_DECLARE_SIMPLE_TYPE(TasmanSYSC, TASMAN_SYSC)
 static int tasman_sysc_reg_index(hwaddr offset)
 {
     switch (offset) {
-    case MMR_OFFSET_SYSC_SP: return SYSC_SP;
-    case MMR_OFFSET_SYSC_LPC_CR: return SYSC_LPC_CR;
-    case MMR_OFFSET_SYSC_LPC_CR2: return SYSC_LPC_CR2;
-    case MMR_OFFSET_SYSC_SMR: return SYSC_SMR;
-    case MMR_OFFSET_SYSC_PMR: return SYSC_PMR;
-    case MMR_OFFSET_SYSC_WTC: return SYSC_WTC;
-    case MMR_OFFSET_SYSC_PMU_TRIM0: return SYSC_PMU_TRIM0;
-    case MMR_OFFSET_SYSC_PMU_CR: return SYSC_PMU_CR;
-    case MMR_OFFSET_SYSC_CKG_CR: return SYSC_CKG_CR;
-    case MMR_OFFSET_SYSC_CKG_TRIM: return SYSC_CKG_TRIM;
+    case MMR_OFFSET_SYSC_SP: return SYSC_REG_ARRAY_INDEX_SP;
+    case MMR_OFFSET_SYSC_LPC_CR: return SYSC_REG_ARRAY_INDEX_LPC_CR;
+    case MMR_OFFSET_SYSC_LPC_CR2: return SYSC_REG_ARRAY_INDEX_LPC_CR2;
+    case MMR_OFFSET_SYSC_SMR: return SYSC_REG_ARRAY_INDEX_SMR;
+    case MMR_OFFSET_SYSC_PMR: return SYSC_REG_ARRAY_INDEX_PMR;
+    case MMR_OFFSET_SYSC_WTC: return SYSC_REG_ARRAY_INDEX_WTC;
+    case MMR_OFFSET_SYSC_PMU_TRIM0: return SYSC_REG_ARRAY_INDEX_PMU_TRIM0;
+    case MMR_OFFSET_SYSC_PMU_CR: return SYSC_REG_ARRAY_INDEX_PMU_CR;
+    case MMR_OFFSET_SYSC_CKG_CR: return SYSC_REG_ARRAY_INDEX_CKG_CR;
+    case MMR_OFFSET_SYSC_CKG_TRIM: return SYSC_REG_ARRAY_INDEX_CKG_TRIM;
     default: return -1;
     }
 }
@@ -109,9 +111,9 @@ static void tasman_sysc_reset(DeviceState *dev)
     TasmanSYSC *s = TASMAN_SYSC(dev);
 
     memset(s->regs, 0, sizeof(s->regs));
-    s->regs[SYSC_PMU_TRIM0] = 0x01e00810;
-    s->regs[SYSC_PMU_CR] = 1;
-    s->regs[SYSC_CKG_CR] = 1;
+    s->regs[SYSC_REG_ARRAY_INDEX_PMU_TRIM0] = 0x01e00810;
+    s->regs[SYSC_REG_ARRAY_INDEX_PMU_CR] = 1;
+    s->regs[SYSC_REG_ARRAY_INDEX_CKG_CR] = 1;
 }
 
 static uint64_t tasman_sysc_read(void *opaque, hwaddr offset, unsigned size)
@@ -143,7 +145,7 @@ static void tasman_sysc_write(void *opaque, hwaddr offset, uint64_t value,
     TasmanSYSC *s = opaque;
     int index = tasman_sysc_reg_index(offset);
 
-    if (index == SYSC_SMR) {
+    if (index == SYSC_REG_ARRAY_INDEX_SMR) {
         uint32_t toggle = 0x88;
 
         s->regs[index] = (value & ~toggle) |
@@ -158,7 +160,7 @@ static void tasman_sysc_write(void *opaque, hwaddr offset, uint64_t value,
                       HWADDR_PRIx "\n", offset);
     }
 
-    if (index >= 0 && index != SYSC_SP) {
+    if (index >= 0 && index != SYSC_REG_ARRAY_INDEX_SP) {
         qemu_log_mask(LOG_UNIMP, "tasman-sysc: hardware effects of register "
                       "write 0x%" HWADDR_PRIx " are not modeled\n", offset);
     } else if (offset == MMR_OFFSET_SYSC_WTF) {
