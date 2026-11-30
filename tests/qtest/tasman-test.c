@@ -26,6 +26,99 @@
 #define RV_NICE(op, fn, rd, rs1, rs2) \
     (((uint32_t)(fn) << 25) | ((rs2) << 20) | ((rs1) << 15) | \
      (7 << 12) | ((rd) << 7) | (op))
+#define RV_LW(rd, rs1, off) \
+    (((off) << 20) | ((rs1) << 15) | (2 << 12) | ((rd) << 7) | 0x03)
+#define RV_CSR(rd, csr, rs1, funct3) \
+    (((csr) << 20) | ((rs1) << 15) | ((funct3) << 12) | ((rd) << 7) | 0x73)
+#define RV_BNE(rs1, rs2, off) \
+    ((((off) & 0x1000) << 19) | (((off) & 0x7e0) << 20) | \
+     ((rs2) << 20) | ((rs1) << 15) | (1 << 12) | \
+     (((off) & 0x1e) << 7) | (((off) & 0x800) >> 4) | 0x63)
+
+static void test_mcycle_frequency(void)
+{
+    static const uint32_t program[] = {
+        RV_LUI(5, 0x20000000),
+        RV_LUI(6, 0x18030000),
+        RV_LW(7, 6, 0),
+        RV_CSR(8, 0xb00, 0, 2),
+        RV_LUI(9, 0x1000000),
+        RV_ADDI(9, 9, 0xfff),
+        RV_BNE(9, 0, -4),
+        RV_CSR(10, 0xb00, 0, 2),
+        RV_LW(11, 6, 0),
+        RV_SW(7, 5, 0), RV_SW(8, 5, 4),
+        RV_SW(10, 5, 8), RV_SW(11, 5, 12),
+        RV_ADDI(12, 0, 1),
+        RV_CSR(0, 0x320, 12, 1),
+        RV_ADDI(12, 0, 7),
+        RV_CSR(0, 0xb80, 12, 1),
+        RV_ADDI(12, 0, 0xfff),
+        RV_CSR(0, 0xb00, 12, 1),
+        RV_CSR(13, 0xb00, 0, 2),
+        RV_CSR(14, 0xb80, 0, 2),
+        RV_SW(13, 5, 16), RV_SW(14, 5, 20),
+        RV_LUI(9, 0x1000),
+        RV_ADDI(9, 9, 0xfff),
+        RV_BNE(9, 0, -4),
+        RV_CSR(13, 0xb00, 0, 2),
+        RV_SW(13, 5, 24),
+        RV_CSR(0, 0x320, 0, 1),
+        RV_ADDI(9, 0, 32),
+        RV_ADDI(9, 9, 0xfff),
+        RV_BNE(9, 0, -4),
+        RV_CSR(14, 0xb80, 0, 2),
+        RV_SW(14, 5, 28),
+        RV_ADDI(12, 0, 1), RV_SW(12, 5, 32),
+        0x0000006f,
+    };
+    uint32_t image[G_N_ELEMENTS(program)];
+    g_autofree char *path = NULL;
+    int fd;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    for (size_t i = 0; i < G_N_ELEMENTS(program); i++) {
+        image[i] = cpu_to_le32(program[i]);
+    }
+    fd = g_file_open_tmp("tasman-cycle-XXXXXX", &path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    g_assert_true(g_file_set_contents(path, (const char *)image,
+                                      sizeof(image), NULL));
+
+    for (int mode = 0; mode < 2; mode++) {
+        g_autofree char *args = g_strdup_printf(
+            "-machine tasman_emu -accel tcg -S -serial null %s -kernel %s",
+            mode ? "-icount shift=5,align=off,sleep=off" : "", path);
+        QTestState *qts = qtest_init(args);
+        uint32_t elapsed, cycles;
+        uint64_t frequency;
+
+        qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+        for (int i = 0; i < 500 && !qtest_readl(qts, 0x20000020); i++) {
+            g_usleep(10000);
+        }
+        g_assert_cmphex(qtest_readl(qts, 0x20000020), ==, 1);
+        elapsed = qtest_readl(qts, 0x2000000c) -
+                  qtest_readl(qts, 0x20000000);
+        cycles = qtest_readl(qts, 0x20000008) -
+                 qtest_readl(qts, 0x20000004);
+        g_assert_cmpuint(elapsed, >, 50);
+        frequency = (uint64_t)cycles * 65616 / elapsed;
+        g_assert_cmpuint(frequency, >, 39600000);
+        g_assert_cmpuint(frequency, <, 40400000);
+        g_assert_cmphex(qtest_readl(qts, 0x20000010), ==, 0xffffffff);
+        g_assert_cmphex(qtest_readl(qts, 0x20000014), ==, 7);
+        g_assert_cmphex(qtest_readl(qts, 0x20000018), ==, 0xffffffff);
+        g_assert_cmphex(qtest_readl(qts, 0x2000001c), ==, 8);
+        qtest_quit(qts);
+    }
+    g_assert_cmpint(unlink(path), ==, 0);
+}
 
 static void test_rae_scalar(void)
 {
@@ -304,5 +397,6 @@ int main(int argc, char **argv)
     qtest_add_func("/tasman/adc-registers", test_adc_registers);
     qtest_add_func("/tasman/cpu-extensions", test_cpu_extensions);
     qtest_add_func("/tasman/rae-scalar", test_rae_scalar);
+    qtest_add_func("/tasman/mcycle-frequency", test_mcycle_frequency);
     return g_test_run();
 }

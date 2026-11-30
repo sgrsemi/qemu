@@ -1102,6 +1102,35 @@ static RISCVException read_hpmcounterh(CPURISCVState *env, int csrno,
 
 #else /* CONFIG_USER_ONLY */
 
+static uint64_t riscv_fixed_mcycle_now(CPURISCVState *env)
+{
+    return muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                    riscv_cpu_cfg(env)->tasman_mcycle_freq,
+                    NANOSECONDS_PER_SECOND);
+}
+
+static uint64_t riscv_fixed_mcycle_value(CPURISCVState *env, uint64_t now)
+{
+    PMUCTRState *counter = &env->pmu_ctrs[0];
+    uint64_t value = (uint32_t)counter->mhpmcounter_val |
+                     ((uint64_t)(uint32_t)counter->mhpmcounterh_val << 32);
+    uint64_t prev = (uint32_t)counter->mhpmcounter_prev |
+                    ((uint64_t)(uint32_t)counter->mhpmcounterh_prev << 32);
+
+    return (env->mcountinhibit & 1) ? value : value + now - prev;
+}
+
+static void riscv_fixed_mcycle_set(CPURISCVState *env, uint64_t value,
+                                   uint64_t now)
+{
+    PMUCTRState *counter = &env->pmu_ctrs[0];
+
+    counter->mhpmcounter_val = (uint32_t)value;
+    counter->mhpmcounterh_val = value >> 32;
+    counter->mhpmcounter_prev = (uint32_t)now;
+    counter->mhpmcounterh_prev = now >> 32;
+}
+
 static RISCVException read_mcyclecfg(CPURISCVState *env, int csrno,
                                      target_ulong *val)
 {
@@ -1266,6 +1295,15 @@ static RISCVException write_mhpmcounter(CPURISCVState *env, int csrno,
     PMUCTRState *counter = &env->pmu_ctrs[ctr_idx];
     uint64_t mhpmctr_val = val;
 
+    if (ctr_idx == 0 && riscv_cpu_cfg(env)->tasman_mcycle_freq) {
+        uint64_t now = riscv_fixed_mcycle_now(env);
+        uint64_t current = riscv_fixed_mcycle_value(env, now);
+
+        riscv_fixed_mcycle_set(env, (current & 0xffffffff00000000ULL) |
+                               (uint32_t)val, now);
+        return RISCV_EXCP_NONE;
+    }
+
     counter->mhpmcounter_val = val;
     if (riscv_pmu_ctr_monitor_cycles(env, ctr_idx) ||
         riscv_pmu_ctr_monitor_instructions(env, ctr_idx)) {
@@ -1293,6 +1331,15 @@ static RISCVException write_mhpmcounterh(CPURISCVState *env, int csrno,
     uint64_t mhpmctr_val = counter->mhpmcounter_val;
     uint64_t mhpmctrh_val = val;
 
+    if (ctr_idx == 0 && riscv_cpu_cfg(env)->tasman_mcycle_freq) {
+        uint64_t now = riscv_fixed_mcycle_now(env);
+        uint64_t current = riscv_fixed_mcycle_value(env, now);
+
+        riscv_fixed_mcycle_set(env, (uint32_t)current | ((uint64_t)val << 32),
+                               now);
+        return RISCV_EXCP_NONE;
+    }
+
     counter->mhpmcounterh_val = val;
     mhpmctr_val = mhpmctr_val | (mhpmctrh_val << 32);
     if (riscv_pmu_ctr_monitor_cycles(env, ctr_idx) ||
@@ -1316,6 +1363,14 @@ static RISCVException riscv_pmu_read_ctr(CPURISCVState *env, target_ulong *val,
                                          counter->mhpmcounter_prev;
     target_ulong ctr_val = upper_half ? counter->mhpmcounterh_val :
                                         counter->mhpmcounter_val;
+
+    if (ctr_idx == 0 && riscv_cpu_cfg(env)->tasman_mcycle_freq) {
+        uint64_t value = riscv_fixed_mcycle_value(env,
+                                                  riscv_fixed_mcycle_now(env));
+
+        *val = upper_half ? value >> 32 : (uint32_t)value;
+        return RISCV_EXCP_NONE;
+    }
 
     if (get_field(env->mcountinhibit, BIT(ctr_idx))) {
         /*
@@ -2493,6 +2548,12 @@ static RISCVException write_mcountinhibit(CPURISCVState *env, int csrno,
     int cidx;
     PMUCTRState *counter;
     RISCVCPU *cpu = env_archcpu(env);
+
+    if (cpu->cfg.tasman_mcycle_freq && ((env->mcountinhibit ^ val) & 1)) {
+        uint64_t now = riscv_fixed_mcycle_now(env);
+
+        riscv_fixed_mcycle_set(env, riscv_fixed_mcycle_value(env, now), now);
+    }
 
     /* WARL register - disable unavailable counters; TM bit is always 0 */
     env->mcountinhibit =

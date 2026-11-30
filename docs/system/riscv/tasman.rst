@@ -26,6 +26,8 @@ provided. Clock switching, power management, wakeup, SYSC interrupts and
 the SYSC watchdog are not modeled; the watchdog feed has no effect.
 The status register reads as zero, as in the RTL read multiplexer.
 Unmodeled register effects can be logged with ``-d unimp``.
+The CPU cycle counter advances at a fixed 40 MHz against QEMU virtual time.
+This is not cycle-accurate, and clock switching does not change this rate.
 
 UART transmission is immediate, with an always-empty transmit FIFO.
 Its receive path and detailed timing are not implemented. The flash
