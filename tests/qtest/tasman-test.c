@@ -533,9 +533,25 @@ static gpointer adc_stimulus_server(gpointer opaque)
     return NULL;
 }
 
-static void test_adc_stimulus_dma(void)
+static int adc_tcp_socket(uint16_t *port)
 {
-    g_autofree char *dir = g_dir_make_tmp("tasman-adc-XXXXXX", NULL);
+    struct sockaddr_in addr = {
+        .sin_family = AF_INET,
+        .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+    };
+    socklen_t len = sizeof(addr);
+    int fd = qemu_socket(AF_INET, SOCK_STREAM, 0);
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(bind(fd, (struct sockaddr *)&addr, sizeof(addr)), ==, 0);
+    g_assert_cmpint(getsockname(fd, (struct sockaddr *)&addr, &len), ==, 0);
+    *port = ntohs(addr.sin_port);
+    return fd;
+}
+
+static void test_adc_stimulus_dma(bool tcp)
+{
+    g_autofree char *dir = NULL;
     g_autofree char *path = NULL;
     g_autofree char *args = NULL;
     ADCStimulusServer server = { 0 };
@@ -543,9 +559,18 @@ static void test_adc_stimulus_dma(void)
     QTestState *qts;
     uint32_t cr = (3 << 20) | (6 << 8);
 
-    g_assert_nonnull(dir);
-    path = g_build_filename(dir, "stimulus.sock", NULL);
-    server.listener = unix_listen(path, &error_abort);
+    if (tcp) {
+        uint16_t port;
+
+        server.listener = adc_tcp_socket(&port);
+        g_assert_cmpint(listen(server.listener, 1), ==, 0);
+        path = g_strdup_printf("tcp:127.0.0.1:%u", port);
+    } else {
+        dir = g_dir_make_tmp("tasman-adc-XXXXXX", NULL);
+        g_assert_nonnull(dir);
+        path = g_build_filename(dir, "stimulus.sock", NULL);
+        server.listener = unix_listen(path, &error_abort);
+    }
     g_assert_cmpint(server.listener, >=, 0);
     thread = g_thread_new("adc-stimulus", adc_stimulus_server, &server);
     args = g_strdup_printf("-machine tasman_emu -serial null "
@@ -672,8 +697,41 @@ static void test_adc_stimulus_dma(void)
     g_thread_join(thread);
     g_assert_cmpint(g_atomic_int_get(&server.requests), >=, 3);
     close(server.listener);
-    g_assert_cmpint(unlink(path), ==, 0);
-    g_assert_cmpint(rmdir(dir), ==, 0);
+    if (!tcp) {
+        g_assert_cmpint(unlink(path), ==, 0);
+        g_assert_cmpint(rmdir(dir), ==, 0);
+    }
+}
+
+static void test_adc_stimulus_unix(void)
+{
+    test_adc_stimulus_dma(false);
+}
+
+static void test_adc_stimulus_tcp(void)
+{
+    test_adc_stimulus_dma(true);
+}
+
+static void test_adc_stimulus_tcp_unavailable(void)
+{
+    uint16_t port;
+    int fd = adc_tcp_socket(&port);
+    g_autofree char *args = g_strdup_printf(
+        "-machine tasman_emu -serial null "
+        "-global tasman-adc.stimulus=tcp:127.0.0.1:%u", port);
+    QTestState *qts = qtest_init(args);
+    QDict *response;
+
+    qtest_writel(qts, ADC1 + 4, (3 << 20) | (6 << 8) | 7);
+    qtest_clock_step(qts, 100);
+    response = qtest_qmp(qts, "{'execute':'query-status'}");
+    g_assert_cmpstr(qdict_get_str(qdict_get_qdict(response, "return"),
+                                 "status"), ==, "io-error");
+    qobject_unref(response);
+    g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0);
+    qtest_quit(qts);
+    close(fd);
 }
 
 static void test_cpu_extensions(void)
@@ -720,7 +778,10 @@ int main(int argc, char **argv)
     qtest_add_func("/tasman/memory-uart", test_memory_and_uart);
     qtest_add_func("/tasman/sysc-registers", test_sysc_registers);
     qtest_add_func("/tasman/adc-registers", test_adc_registers);
-    qtest_add_func("/tasman/adc-stimulus-dma", test_adc_stimulus_dma);
+    qtest_add_func("/tasman/adc-stimulus-dma", test_adc_stimulus_unix);
+    qtest_add_func("/tasman/adc-stimulus-tcp", test_adc_stimulus_tcp);
+    qtest_add_func("/tasman/adc-stimulus-tcp-unavailable",
+                   test_adc_stimulus_tcp_unavailable);
     qtest_add_func("/tasman/cpu-extensions", test_cpu_extensions);
     qtest_add_func("/tasman/rae-scalar", test_rae_scalar);
     qtest_add_func("/tasman/rae-fft", test_rae_fft);
