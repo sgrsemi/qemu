@@ -49,6 +49,23 @@
 #define TASMAN_ADC2_BASE    0x43001000
 
 enum {
+    MMR_OFFSET_SYSC_CHIP_ID = 0x000,
+    MMR_OFFSET_SYSC_SR = 0x004,
+    MMR_OFFSET_SYSC_SP = 0x008,
+    MMR_OFFSET_SYSC_REV_ID = 0x00c,
+    MMR_OFFSET_SYSC_LPC_CR = 0x010,
+    MMR_OFFSET_SYSC_LPC_CR2 = 0x014,
+    MMR_OFFSET_SYSC_SMR = 0x018,
+    MMR_OFFSET_SYSC_PMR = 0x01c,
+    MMR_OFFSET_SYSC_WTC = 0x020,
+    MMR_OFFSET_SYSC_WTF = 0x024,
+    MMR_OFFSET_SYSC_PMU_TRIM0 = 0xf00,
+    MMR_OFFSET_SYSC_PMU_CR = 0xf04,
+    MMR_OFFSET_SYSC_CKG_CR = 0xf0c,
+    MMR_OFFSET_SYSC_CKG_TRIM = 0xf10,
+};
+
+enum {
     SYSC_SP,
     SYSC_LPC_CR,
     SYSC_LPC_CR2,
@@ -73,16 +90,16 @@ OBJECT_DECLARE_SIMPLE_TYPE(TasmanSYSC, TASMAN_SYSC)
 static int tasman_sysc_reg_index(hwaddr offset)
 {
     switch (offset) {
-    case 0x008: return SYSC_SP;
-    case 0x010: return SYSC_LPC_CR;
-    case 0x014: return SYSC_LPC_CR2;
-    case 0x018: return SYSC_SMR;
-    case 0x01c: return SYSC_PMR;
-    case 0x020: return SYSC_WTC;
-    case 0xf00: return SYSC_PMU_TRIM0;
-    case 0xf04: return SYSC_PMU_CR;
-    case 0xf0c: return SYSC_CKG_CR;
-    case 0xf10: return SYSC_CKG_TRIM;
+    case MMR_OFFSET_SYSC_SP: return SYSC_SP;
+    case MMR_OFFSET_SYSC_LPC_CR: return SYSC_LPC_CR;
+    case MMR_OFFSET_SYSC_LPC_CR2: return SYSC_LPC_CR2;
+    case MMR_OFFSET_SYSC_SMR: return SYSC_SMR;
+    case MMR_OFFSET_SYSC_PMR: return SYSC_PMR;
+    case MMR_OFFSET_SYSC_WTC: return SYSC_WTC;
+    case MMR_OFFSET_SYSC_PMU_TRIM0: return SYSC_PMU_TRIM0;
+    case MMR_OFFSET_SYSC_PMU_CR: return SYSC_PMU_CR;
+    case MMR_OFFSET_SYSC_CKG_CR: return SYSC_CKG_CR;
+    case MMR_OFFSET_SYSC_CKG_TRIM: return SYSC_CKG_TRIM;
     default: return -1;
     }
 }
@@ -106,12 +123,12 @@ static uint64_t tasman_sysc_read(void *opaque, hwaddr offset, unsigned size)
         return s->regs[index];
     }
     switch (offset) {
-    case 0x000:
+    case MMR_OFFSET_SYSC_CHIP_ID:
         return 0x5555aaaa;
-    case 0x004:
-    case 0x00c:
+    case MMR_OFFSET_SYSC_SR:
+    case MMR_OFFSET_SYSC_REV_ID:
         return 1700;
-    case 0x024:
+    case MMR_OFFSET_SYSC_WTF:
         return 0;
     default:
         qemu_log_mask(LOG_GUEST_ERROR, "tasman-sysc: invalid read 0x%"
@@ -133,8 +150,10 @@ static void tasman_sysc_write(void *opaque, hwaddr offset, uint64_t value,
                          ((s->regs[index] ^ value) & toggle);
     } else if (index >= 0) {
         s->regs[index] = value;
-    } else if (offset != 0x000 && offset != 0x004 &&
-               offset != 0x00c && offset != 0x024) {
+    } else if (offset != MMR_OFFSET_SYSC_CHIP_ID &&
+               offset != MMR_OFFSET_SYSC_SR &&
+               offset != MMR_OFFSET_SYSC_REV_ID &&
+               offset != MMR_OFFSET_SYSC_WTF) {
         qemu_log_mask(LOG_GUEST_ERROR, "tasman-sysc: invalid write 0x%"
                       HWADDR_PRIx "\n", offset);
     }
@@ -142,7 +161,7 @@ static void tasman_sysc_write(void *opaque, hwaddr offset, uint64_t value,
     if (index >= 0 && index != SYSC_SP) {
         qemu_log_mask(LOG_UNIMP, "tasman-sysc: hardware effects of register "
                       "write 0x%" HWADDR_PRIx " are not modeled\n", offset);
-    } else if (offset == 0x024) {
+    } else if (offset == MMR_OFFSET_SYSC_WTF) {
         qemu_log_mask(LOG_UNIMP, "tasman-sysc: watchdog feed not modeled\n");
     }
 }
