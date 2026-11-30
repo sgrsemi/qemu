@@ -297,6 +297,8 @@ struct CPUArchState {
     uint8_t vnice_mem[VNICE_PRIVATE_MEM_SIZE];
     uint32_t tasman_rae_vcsr[12];
     uint32_t tasman_rae_acc;
+    uint32_t tasman_rae_vrf[128];
+    uint32_t tasman_rae_vec_acc[4];
     target_ulong vxrm;
     target_ulong vxsat;
     target_ulong vl;

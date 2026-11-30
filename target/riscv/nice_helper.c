@@ -48,6 +48,186 @@ static inline void nice_st32(CPURISCVState *env, target_ulong addr,
     }
 }
 
+static float_status tasman_rae_float_status(CPURISCVState *env, uintptr_t ra);
+
+static inline hwaddr nice_vec_addr(uint32_t addr, unsigned int element)
+{
+    return 0x20000000 + (hwaddr)addr * 16 + (element & 3) * 4;
+}
+
+static inline uint32_t nice_vec_ld(CPURISCVState *env, uint32_t addr,
+                                   unsigned int element)
+{
+    uint8_t bytes[4];
+
+    (void)env;
+    cpu_physical_memory_read(nice_vec_addr(addr + element / 4, element), bytes,
+                             sizeof(bytes));
+    return ldl_le_p(bytes);
+}
+
+static inline void nice_vec_st(CPURISCVState *env, uint32_t addr,
+                               unsigned int element, uint32_t value)
+{
+    uint8_t bytes[4];
+
+    stl_le_p(bytes, value);
+    cpu_physical_memory_write(nice_vec_addr(addr + element / 4, element), bytes,
+                              sizeof(bytes));
+}
+
+static inline uint32_t nice_vec_get(CPURISCVState *env, uint32_t addr,
+                                    unsigned int element, bool vrf)
+{
+    return vrf ? env->tasman_rae_vrf[addr + element] :
+                 nice_vec_ld(env, addr, element);
+}
+
+static inline void nice_vec_put(CPURISCVState *env, uint32_t addr,
+                                unsigned int element, uint32_t value, bool vrf)
+{
+    if (vrf) {
+        env->tasman_rae_vrf[addr + element] = value;
+    } else {
+        nice_vec_st(env, addr, element, value);
+    }
+}
+
+static inline unsigned int nice_vec_length(uint32_t rs1)
+{
+    return 1u << ((rs1 >> 14) & 3);
+}
+
+static inline uint32_t nice_vec_desc(CPURISCVState *env, uint32_t rs1,
+                                     uint32_t rs2,
+                                     uint32_t *next_rs2)
+{
+    uint32_t next;
+    uint32_t dst = rs1 & 0x1fff;
+    uint32_t src = (rs1 >> 16) & 0x1fff;
+    uint32_t dst_incr = (env->tasman_rae_vcsr[0] >> 16) & 0xffff;
+    uint32_t src_incr = env->tasman_rae_vcsr[0] & 0xffff;
+
+    dst = (dst + dst_incr) & 0x1fff;
+    src = (src + src_incr) & 0x1fff;
+    next = (rs1 & ~((uint32_t)0x1fff | ((uint32_t)0x1fff << 16))) |
+           dst | (src << 16);
+    *next_rs2 = (rs2 & ~((uint32_t)0x1fff << 8)) |
+                (((((rs2 >> 8) & 0x1fff) + src_incr) & 0x1fff) << 8);
+    return next;
+}
+
+static uint32_t nice_vector_op(CPURISCVState *env, uint32_t rs1, uint32_t rs2,
+                               unsigned int operation, uintptr_t ra,
+                               uint32_t *next_rs2)
+{
+    float_status status = tasman_rae_float_status(env, ra);
+    unsigned int length = nice_vec_length(rs1);
+    uint32_t dst = rs1 & 0x1fff;
+    uint32_t src1 = (rs1 >> 16) & 0x1fff;
+    uint32_t src2 = (rs2 >> 8) & 0x1fff;
+    bool broadcast = (rs1 >> 29) & 1;
+    bool dst_vrf = (rs1 >> 30) & 1;
+    bool src1_vrf = (rs1 >> 31) & 1;
+    bool src2_vrf = (rs2 >> 31) & 1;
+
+    for (unsigned int i = 0; i < length; i++) {
+        uint32_t a = nice_vec_get(env, src1, i, src1_vrf);
+        uint32_t b = broadcast ? rs2 : nice_vec_get(env, src2, i, src2_vrf);
+        uint32_t value;
+
+        switch (operation) {
+        case 0:
+            value = float32_add(a, b, &status);
+            break;
+        case 1:
+            value = float32_sub(a, b, &status);
+            break;
+        case 2:
+            value = float32_mul(a, b, &status);
+            break;
+        case 4:
+            value = int32_to_float32((int32_t)a, &status);
+            break;
+        case 5:
+            value = float32_to_int32(a, &status);
+            break;
+        case 6:
+            value = -(float32_sub(a, b, &status) >> 31);
+            break;
+        case 7:
+            value = -(float32_sub(b, a, &status) >> 31);
+            break;
+        default:
+            return rs1;
+        }
+        nice_vec_put(env, dst, i, value, dst_vrf);
+    }
+
+    return nice_vec_desc(env, rs1, rs2, next_rs2);
+}
+
+static uint32_t nice_vector_move(CPURISCVState *env, uint32_t rs1,
+                                 uint32_t *next_rs2)
+{
+    unsigned int length = nice_vec_length(rs1);
+    uint32_t dst = rs1 & 0x1fff;
+    uint32_t src = (rs1 >> 16) & 0x1fff;
+    bool dst_vrf = (rs1 >> 30) & 1;
+    bool src_vrf = (rs1 >> 31) & 1;
+
+    for (unsigned int i = 0; i < length; i++) {
+        nice_vec_put(env, dst, i, nice_vec_get(env, src, i, src_vrf),
+                     dst_vrf);
+    }
+    return nice_vec_desc(env, rs1, 0, next_rs2);
+}
+
+static uint32_t nice_vector_reduce(CPURISCVState *env, uint32_t rs1,
+                                    uint32_t rs2, uintptr_t ra)
+{
+    float_status status = tasman_rae_float_status(env, ra);
+    unsigned int length = nice_vec_length(rs1);
+    uint32_t src = (rs1 >> 16) & 0x1fff;
+    bool src_vrf = (rs1 >> 31) & 1;
+    uint32_t result = int32_to_float32(0, &status);
+
+    (void)rs2;
+    for (unsigned int i = 0; i < length; i++) {
+        uint32_t value = nice_vec_get(env, src, i, src_vrf);
+        result = float32_add(result, value, &status);
+    }
+    return result;
+}
+
+static uint32_t nice_vector_mac(CPURISCVState *env, uint32_t rs1, uint32_t rs2,
+                                bool accumulate, uintptr_t ra,
+                                uint32_t *next_rs2)
+{
+    unsigned int length = nice_vec_length(rs1);
+    uint32_t dst = rs1 & 0x1fff;
+    uint32_t src1 = (rs1 >> 16) & 0x1fff;
+    uint32_t src2 = (rs2 >> 8) & 0x1fff;
+    bool broadcast = (rs1 >> 29) & 1;
+    bool dst_vrf = (rs1 >> 30) & 1;
+    bool src1_vrf = (rs1 >> 31) & 1;
+    bool src2_vrf = (rs2 >> 31) & 1;
+    float_status status = tasman_rae_float_status(env, ra);
+
+    for (unsigned int i = 0; i < length; i++) {
+        uint32_t a = nice_vec_get(env, src1, i, src1_vrf);
+        uint32_t b = broadcast ? rs2 : nice_vec_get(env, src2, i, src2_vrf);
+        uint32_t product = float32_mul(a, b, &status);
+        uint32_t value = accumulate ? env->tasman_rae_vec_acc[i & 3] :
+                                       nice_vec_get(env, dst, i, dst_vrf);
+
+        value = float32_add(value, product, &status);
+        env->tasman_rae_vec_acc[i & 3] = value;
+        nice_vec_put(env, dst, i, value, dst_vrf);
+    }
+    return nice_vec_desc(env, rs1, rs2, next_rs2);
+}
+
 void HELPER(lbuf)(CPURISCVState *env, target_ulong rs1)
 {
 #ifndef CONFIG_USER_ONLY
@@ -214,6 +394,14 @@ bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra)
         default:
             g_assert_not_reached();
         }
+    } else if (op == 0x0b && funct7 >= 0x40 && funct7 <= 0x7f) {
+#ifndef CONFIG_USER_ONLY
+        uint32_t next_rs2;
+
+        result = nice_vector_op(env, a, b, funct7 & 7, ra, &next_rs2);
+#else
+        return false;
+#endif
     } else if (op == 0x2b && funct7 == 0x04) {
 #ifndef CONFIG_USER_ONLY
         unsigned int base = a & 0x1fff;
@@ -226,6 +414,45 @@ bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra)
         }
         tasman_rae_fft(base, length + 5);
         result = 0;
+#else
+        return false;
+#endif
+    } else if (op == 0x2b && funct7 >= 0x40 &&
+               (funct7 & 7) == 1) {
+#ifndef CONFIG_USER_ONLY
+        uint32_t next_rs2;
+
+        result = nice_vector_move(env, a, &next_rs2);
+#else
+        return false;
+#endif
+    } else if (op == 0x2b && funct7 == 0x4b && b == 0) {
+#ifndef CONFIG_USER_ONLY
+        unsigned int length = nice_vec_length(a);
+        unsigned int src = (a >> 16) & 0x1fff;
+        bool src_vrf = (a >> 31) & 1;
+
+        for (unsigned int i = 0; i < length && i < ARRAY_SIZE(env->tasman_rae_vec_acc);
+             i++) {
+            env->tasman_rae_vec_acc[i] = nice_vec_get(env, src, i, src_vrf);
+        }
+        result = nice_vec_desc(env, a, b, &b);
+#else
+        return false;
+#endif
+    } else if (op == 0x2b && funct7 >= 0x40 &&
+               ((funct7 & 7) == 2 || (funct7 & 7) == 3)) {
+#ifndef CONFIG_USER_ONLY
+        uint32_t next_rs2;
+
+        result = nice_vector_mac(env, a, b, (funct7 & 7) == 3, ra, &next_rs2);
+#else
+        return false;
+#endif
+    } else if (op == 0x2b && (funct7 & 7) == 0 &&
+               funct7 <= 0x38) {
+#ifndef CONFIG_USER_ONLY
+        result = nice_vector_reduce(env, a, b, ra);
 #else
         return false;
 #endif

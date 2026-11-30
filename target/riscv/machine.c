@@ -47,7 +47,7 @@ static int pmp_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_pmp_entry = {
     .name = "cpu/pmp/entry",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
         VMSTATE_UINTTL(addr_reg, pmp_entry_t),
@@ -479,6 +479,8 @@ static const VMStateDescription vmstate_tasman_rae = {
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(env.tasman_rae_vcsr, RISCVCPU, 12),
         VMSTATE_UINT32(env.tasman_rae_acc, RISCVCPU),
+        VMSTATE_UINT32_ARRAY(env.tasman_rae_vrf, RISCVCPU, 128),
+        VMSTATE_UINT32_ARRAY(env.tasman_rae_vec_acc, RISCVCPU, 4),
         VMSTATE_END_OF_LIST()
     }
 };
