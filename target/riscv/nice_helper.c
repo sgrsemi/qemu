@@ -199,13 +199,20 @@ static uint32_t nice_vector_reduce(CPURISCVState *env, uint32_t rs1,
     float_status status = tasman_rae_float_status(env, ra);
     unsigned int length = nice_vec_length(rs1);
     uint32_t src = (rs1 >> 16) & 0x1fff;
+    uint32_t src2 = (rs2 >> 8) & 0x1fff;
     bool src_vrf = (rs1 >> 31) & 1;
+    bool src2_vrf = (rs2 >> 31) & 1;
     uint32_t result = int32_to_float32(0, &status);
 
-    (void)rs2;
     for (unsigned int i = 0; i < length; i++) {
         uint32_t value = nice_vec_get(env, src, i, src_vrf);
         result = float32_add(result, value, &status);
+    }
+    if (src2) {
+        for (unsigned int i = 0; i < length; i++) {
+            uint32_t value = nice_vec_get(env, src2, i, src2_vrf);
+            result = float32_add(result, value, &status);
+        }
     }
     return result;
 }
@@ -305,7 +312,8 @@ static hwaddr tasman_rae_fft_addr(unsigned int base, unsigned int sample)
     return 0x20000000 + row * 16 + (sample & 1) * 8;
 }
 
-static void tasman_rae_fft(unsigned int base, unsigned int log2_length)
+static void tasman_rae_fft(unsigned int base, unsigned int log2_length,
+                           unsigned int window)
 {
     double real[256], imag[256];
     unsigned int count = 1u << log2_length;
@@ -317,7 +325,13 @@ static void tasman_rae_fft(unsigned int base, unsigned int log2_length)
         unsigned int reverse = 0;
         unsigned int coefficient =
             ((i >> (11 - log2_length)) << 1) | (i & 1);
-        float window = 0.5 - 0.5 * cos(2 * M_PI * coefficient / 1024);
+        double window_value = 1.0;
+
+        if (window == 1) {
+            window_value = 0.54 - 0.46 * cos(2 * M_PI * coefficient / 1024);
+        } else if (window == 2) {
+            window_value = 0.5 - 0.5 * cos(2 * M_PI * coefficient / 1024);
+        }
 
         for (unsigned int bit = 0; bit < log2_length; bit++) {
             reverse = (reverse << 1) | ((i >> bit) & 1);
@@ -325,10 +339,10 @@ static void tasman_rae_fft(unsigned int base, unsigned int log2_length)
         cpu_physical_memory_read(tasman_rae_fft_addr(base, i), bytes, 8);
         bits = ldl_le_p(bytes);
         memcpy(&value, &bits, sizeof(value));
-        real[reverse] = (float)(value * window);
+        real[reverse] = (float)(value * window_value);
         bits = ldl_le_p(bytes + 4);
         memcpy(&value, &bits, sizeof(value));
-        imag[reverse] = (float)(value * window);
+        imag[reverse] = (float)(value * window_value);
     }
 
     for (unsigned int length = 2; length <= count; length <<= 1) {
@@ -423,13 +437,13 @@ bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra)
 #ifndef CONFIG_USER_ONLY
         unsigned int base = a & 0x1fff;
         unsigned int length = (a >> 13) & 7;
+        unsigned int window = (a >> 29) & 1 ? 2 : (b >> 30) & 3;
 
-        if (length > 3 || (a >> 29) != 1 ||
-            (b >> 30) != 0 || ((b >> 8) & 0x1fff) != base ||
+        if (length > 3 || window > 2 ||
             ((a >> 16) & 3) == (base & 3)) {
             return false;
         }
-        tasman_rae_fft(base, length + 5);
+        tasman_rae_fft(base, length + 5, window);
         result = 0;
 #else
         return false;
