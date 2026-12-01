@@ -107,7 +107,15 @@ static inline uint32_t nice_vec_desc(CPURISCVState *env, uint32_t rs1,
     uint32_t src = (rs1 >> 16) & 0x1fff;
     uint32_t dst_incr = (env->tasman_rae_vcsr[0] >> 16) & 0xffff;
     uint32_t src_incr = env->tasman_rae_vcsr[0] & 0xffff;
+    bool dst_vrf = (rs1 >> 30) & 1;
+    bool src_vrf = (rs1 >> 31) & 1;
 
+    if (dst_vrf) {
+        dst_incr >>= 2;
+    }
+    if (src_vrf) {
+        src_incr >>= 2;
+    }
     dst = (dst + dst_incr) & 0x1fff;
     src = (src + src_incr) & 0x1fff;
     next = (rs1 & ~((uint32_t)0x1fff | ((uint32_t)0x1fff << 16))) |
@@ -323,8 +331,7 @@ static void tasman_rae_fft(unsigned int base, unsigned int log2_length,
         uint32_t bits;
         float value;
         unsigned int reverse = 0;
-        unsigned int coefficient =
-            ((i >> (11 - log2_length)) << 1) | (i & 1);
+        unsigned int coefficient = i << (10 - log2_length);
         double window_value = 1.0;
 
         if (window == 1) {
@@ -498,6 +505,16 @@ bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra)
     } else if (op == 0x2b && funct7 == 0x0b) {
         env->tasman_rae_acc = a;
         result = 0;
+    } else if (op == 0x2b && (funct7 == 0x0c || funct7 == 0x14)) {
+#ifndef CONFIG_USER_ONLY
+        float input, output;
+
+        memcpy(&input, &a, sizeof(input));
+        output = funct7 == 0x0c ? sinf(input) : cosf(input);
+        memcpy(&result, &output, sizeof(result));
+#else
+        return false;
+#endif
     } else if (op == 0x2b && (funct7 & 7) == 7 &&
                !(funct7 & 0x20)) {
         unsigned int index = (funct7 >> 3) & 3;
