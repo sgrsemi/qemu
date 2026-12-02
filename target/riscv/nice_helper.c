@@ -312,6 +312,15 @@ static float_status tasman_rae_float_status(CPURISCVState *env, uintptr_t ra)
 }
 
 #ifndef CONFIG_USER_ONLY
+static float32 tasman_rae_fft_float64_to_float32(double value,
+                                                 float_status *status)
+{
+    float64 bits;
+
+    memcpy(&bits, &value, sizeof(bits));
+    return float64_to_float32(bits, status);
+}
+
 static hwaddr tasman_rae_fft_addr(unsigned int base, unsigned int sample)
 {
     unsigned int row = ((((base >> 2) + sample / 2) & 0x7ff) << 2) |
@@ -320,19 +329,20 @@ static hwaddr tasman_rae_fft_addr(unsigned int base, unsigned int sample)
     return 0x20000000 + row * 16 + (sample & 1) * 8;
 }
 
-static void tasman_rae_fft(unsigned int base, unsigned int log2_length,
-                           unsigned int window)
+static void tasman_rae_fft(CPURISCVState *env, unsigned int base,
+                           unsigned int log2_length, unsigned int window,
+                           uintptr_t ra)
 {
-    double real[256], imag[256];
+    float32 real[256], imag[256];
+    float_status status = tasman_rae_float_status(env, ra);
     unsigned int count = 1u << log2_length;
 
     for (unsigned int i = 0; i < count; i++) {
         uint8_t bytes[8];
         uint32_t bits;
-        float value;
-        unsigned int reverse = 0;
         unsigned int coefficient = i << (10 - log2_length);
         double window_value = 1.0;
+        float32 factor;
 
         if (window == 1) {
             window_value = 0.54 - 0.46 * cos(2 * M_PI * coefficient / 1024);
@@ -340,45 +350,49 @@ static void tasman_rae_fft(unsigned int base, unsigned int log2_length,
             window_value = 0.5 - 0.5 * cos(2 * M_PI * coefficient / 1024);
         }
 
-        for (unsigned int bit = 0; bit < log2_length; bit++) {
-            reverse = (reverse << 1) | ((i >> bit) & 1);
-        }
+        factor = tasman_rae_fft_float64_to_float32(window_value, &status);
         cpu_physical_memory_read(tasman_rae_fft_addr(base, i), bytes, 8);
         bits = ldl_le_p(bytes);
-        memcpy(&value, &bits, sizeof(value));
-        real[reverse] = (float)(value * window_value);
+        real[i] = float32_mul(bits, factor, &status);
         bits = ldl_le_p(bytes + 4);
-        memcpy(&value, &bits, sizeof(value));
-        imag[reverse] = (float)(value * window_value);
+        imag[i] = float32_mul(bits, factor, &status);
     }
 
-    for (unsigned int length = 2; length <= count; length <<= 1) {
+    for (unsigned int length = count; length >= 2; length >>= 1) {
         for (unsigned int start = 0; start < count; start += length) {
             for (unsigned int j = 0; j < length / 2; j++) {
                 unsigned int a = start + j, b = a + length / 2;
                 double angle = -2 * M_PI * j / length;
-                double wr = cos(angle), wi = sin(angle);
-                double r = real[b] * wr - imag[b] * wi;
-                double im = real[b] * wi + imag[b] * wr;
+                float32 wr = tasman_rae_fft_float64_to_float32(cos(angle),
+                                                               &status);
+                float32 wi = tasman_rae_fft_float64_to_float32(sin(angle),
+                                                               &status);
+                float32 real_a = real[a], imag_a = imag[a];
+                float32 real_b = real[b], imag_b = imag[b];
+                float32 diff_real = float32_sub(real_a, real_b, &status);
+                float32 diff_imag = float32_sub(imag_a, imag_b, &status);
+                float32 product_rr = float32_mul(diff_real, wr, &status);
+                float32 product_ii = float32_mul(diff_imag, wi, &status);
+                float32 product_ri = float32_mul(diff_real, wi, &status);
+                float32 product_ir = float32_mul(diff_imag, wr, &status);
 
-                real[b] = real[a] - r;
-                imag[b] = imag[a] - im;
-                real[a] += r;
-                imag[a] += im;
+                real[a] = float32_add(real_a, real_b, &status);
+                imag[a] = float32_add(imag_a, imag_b, &status);
+                real[b] = float32_sub(product_rr, product_ii, &status);
+                imag[b] = float32_add(product_ri, product_ir, &status);
             }
         }
     }
 
     for (unsigned int i = 0; i < count; i++) {
         uint8_t bytes[8];
-        uint32_t bits;
-        float value = real[i];
+        unsigned int reverse = 0;
 
-        memcpy(&bits, &value, sizeof(bits));
-        stl_le_p(bytes, bits);
-        value = imag[i];
-        memcpy(&bits, &value, sizeof(bits));
-        stl_le_p(bytes + 4, bits);
+        for (unsigned int bit = 0; bit < log2_length; bit++) {
+            reverse = (reverse << 1) | ((i >> bit) & 1);
+        }
+        stl_le_p(bytes, real[reverse]);
+        stl_le_p(bytes + 4, imag[reverse]);
         cpu_physical_memory_write(tasman_rae_fft_addr(base, i), bytes, 8);
     }
 }
@@ -450,7 +464,7 @@ bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra)
             ((a >> 16) & 3) == (base & 3)) {
             return false;
         }
-        tasman_rae_fft(base, length + 5, window);
+        tasman_rae_fft(env, base, length + 5, window, ra);
         result = 0;
 #else
         return false;
