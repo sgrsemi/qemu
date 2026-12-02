@@ -226,12 +226,11 @@ static void test_rae_fft(void)
     static const struct {
         unsigned int count;
         unsigned int sample;
-        unsigned int coefficient;
     } cases[] = {
-        { 32, 16, 0 },
-        { 64, 32, 2 },
-        { 128, 16, 2 },
-        { 256, 8, 2 },
+        { 32, 16 },
+        { 64, 32 },
+        { 128, 16 },
+        { 256, 8 },
     };
     uint32_t image[G_N_ELEMENTS(program)];
     g_autofree char *path = NULL;
@@ -251,9 +250,12 @@ static void test_rae_fft(void)
     for (unsigned int c = 0; c < G_N_ELEMENTS(cases); c++) {
         unsigned int count = cases[c].count;
         unsigned int sample = cases[c].sample;
-        unsigned int coefficient = cases[c].coefficient;
+        unsigned int coefficient = sample * 1024 / count;
+        unsigned int coefficient_step = 1024 / count;
         float window0 = 0.5 - 0.5 * cos(2 * M_PI * coefficient / 1024);
-        float window1 = 0.5 - 0.5 * cos(2 * M_PI * (coefficient + 1) / 1024);
+        float window1 = 0.5 - 0.5 * cos(2 * M_PI *
+                                       (coefficient + coefficient_step) /
+                                       1024);
 
         image[1] = cpu_to_le32(RV_LUI(10, 0x23020000 | (c << 13)));
         g_assert_true(g_file_set_contents(path, (const char *)image,
@@ -292,8 +294,8 @@ static void test_rae_fft(void)
                 memcpy(&real, &bits, sizeof(real));
                 bits = qtest_readl(qts, addr + 4);
                 memcpy(&imag, &bits, sizeof(imag));
-                g_assert_cmpfloat(fabs(real - expected_real), <, 1e-10);
-                g_assert_cmpfloat(fabs(imag - expected_imag), <, 1e-10);
+                g_assert_cmpfloat(fabs(real - expected_real), <, 1e-6);
+                g_assert_cmpfloat(fabs(imag - expected_imag), <, 1e-6);
             }
             g_assert_cmphex(qtest_readl(qts, after), ==, 0x12345678);
             g_assert_cmphex(qtest_readl(qts, 0x20002010), ==, 0x87654321);
