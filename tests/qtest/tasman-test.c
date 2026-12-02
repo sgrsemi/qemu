@@ -346,6 +346,27 @@ static void test_memory_and_uart(void)
     g_assert_cmpint(unlink(path), ==, 0);
 }
 
+static void test_flash_size(void)
+{
+    g_autofree char *path = NULL;
+    g_autofree char *args = NULL;
+    g_autofree uint8_t *image = g_malloc0(0x20000);
+    int fd = g_file_open_tmp("tasman-flash-XXXXXX", &path, NULL);
+    QTestState *qts;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    stl_le_p(image + 0x8000, 0x12345678);
+    stl_le_p(image + 0x1fffc, 0xabcdef01);
+    g_assert_true(g_file_set_contents(path, (const char *)image, 0x20000, NULL));
+    args = g_strdup_printf("-machine tasman_emu -serial null -kernel %s", path);
+    qts = qtest_init(args);
+    g_assert_cmphex(qtest_readl(qts, 0x08008000), ==, 0x12345678);
+    g_assert_cmphex(qtest_readl(qts, 0x0801fffc), ==, 0xabcdef01);
+    qtest_quit(qts);
+    g_assert_cmpint(unlink(path), ==, 0);
+}
+
 static void test_sysc_registers(void)
 {
     static const struct {
@@ -776,6 +797,7 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/tasman/memory-uart", test_memory_and_uart);
+    qtest_add_func("/tasman/flash-size", test_flash_size);
     qtest_add_func("/tasman/sysc-registers", test_sysc_registers);
     qtest_add_func("/tasman/adc-registers", test_adc_registers);
     qtest_add_func("/tasman/adc-stimulus-dma", test_adc_stimulus_unix);
