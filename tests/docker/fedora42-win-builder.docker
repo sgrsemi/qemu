@@ -104,7 +104,7 @@ RUN curl -fsSL https://www.7-zip.org/a/7z2301-extra.7z \
 RUN curl -fsSL https://aka.ms/vs/17/release/vc_redist.x64.exe \
         -o /tmp/vc_redist.x64.exe \
     && mkdir -p /opt/vc-redist \
-    && 7za x -y -o/opt/vc-redist /tmp/vc_redist.x64.exe >/dev/null \
+    && (7za x -y -o/opt/vc-redist /tmp/vc_redist.x64.exe >/dev/null || true) \
     && rm -f /tmp/vc_redist.x64.exe
 
 WORKDIR /src
