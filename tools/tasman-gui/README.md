@@ -31,8 +31,8 @@ and UART/QEMU-log tabs on the right.
   can be used instead.
 * **Process control** – start, stop (SIGTERM, then SIGKILL after 3 s),
   restart, elapsed time, exit status, QEMU stderr, and the last command line.
-* **Windows 11 packaging** – a native MSYS2/MinGW QEMU build and a PyInstaller
-  `tasman-gui.exe` that bundles QEMU and its runtime DLLs.
+* **Windows 11 packaging** – a Linux/Fedora cross-build of Windows QEMU plus
+  a portable Python/PySide6 7-Zip self-extracting `tasman-gui.exe`.
 
 ## Requirements
 
@@ -198,63 +198,63 @@ It then publishes `artifacts/tasman-gui-linux-x64` plus a SHA-256 file with
 the job artifact.  The `gui-test-job` runs the headless GUI tests against
 the same built QEMU.  No `pip` or `apt-get` commands run in the pipeline.
 
-## Windows 11 packaging
+## Windows 11 packaging (cross-built on Linux)
 
-Windows packaging is native: PyInstaller and QEMU are built on Windows, not
-cross-compiled from Linux.
+Windows containers cannot run on a Linux Docker host, so Windows packaging
+uses a separate Fedora Linux builder image.  It contains:
 
-Prerequisites on the Windows 11 x64 machine:
+* the MinGW64 cross compiler and Windows glib/pixman/zlib/etc. libraries,
+  used to cross-build `qemu-system-riscv32.exe`;
+* the official Windows embeddable Python distribution;
+* Windows PySide6 and shiboken wheels;
+* the 7-Zip `7zSD.sfx` self-extracting module.
 
-* MSYS2 with the MinGW64 environment (`C:\msys64`, or set `MSYS2_ROOT`)
-* Python 3.10 or newer, 64-bit
-* PySide6 and PyInstaller (the pack script creates `.venv-pack` and installs
-  them unless `-NoVenv` is used)
+PyInstaller is **not** used for Windows: it cannot cross-compile.  Instead,
+[make-windows-portable.sh](make-windows-portable.sh) assembles a portable
+payload (`python/`, `app/`, `qemu/`) and wraps it in a 7-Zip self-extracting
+executable.  The resulting `tasman-gui.exe` extracts itself and starts
+`python\pythonw.exe app\tasman-gui.py`.  This is a single Windows exe without
+requiring Wine or a Windows build runner.
 
-Build QEMU and its runtime bundle:
+### Build the Windows builder image
 
-```powershell
-# -InstallDeps runs pacman and needs access to the MSYS2 repositories.
-.\tools\tasman-gui\build-windows-qemu.ps1 `
-    -InstallDeps `
-    -SubprojectsArchive .\subprojects.tar.xz
+On a host with internet access:
+
+```sh
+docker build -t qemu-tasman-win-builder:42 \
+    -f tests/docker/fedora42-win-builder.docker .
 ```
 
-This creates `build-windows\qemu-bundle\` containing
-`qemu-system-riscv32.exe` and the MinGW DLLs it needs.
+The image build downloads the Windows Python embeddable archive, Windows
+PySide6 wheels, and the 7-Zip SFX module.  Push the image to the registry
+used by the Docker runner.  No Windows runner is required.
 
-Package the GUI:
+### Build QEMU and package the GUI
 
-```powershell
-.\tools\tasman-gui\pack-windows-x64.ps1 `
-    -BundleQemuDir .\build-windows\qemu-bundle
+```sh
+# Download/extract subprojects.tar.xz into the source tree first.
+./tools/tasman-gui/build-windows-cross.sh build-windows
+
+./tools/tasman-gui/make-windows-portable.sh \
+    --qemu-bundle build-windows/qemu-bundle \
+    --output artifacts/tasman-gui-windows-x64.exe
 ```
 
-The result is `dist\tasman-gui.exe`, a windowed one-file executable with the
-GUI, Qt, QEMU, and QEMU's DLLs.  Useful options: `-OneDir` for a directory
-bundle, `-Console` for a console build, `-NoSmoke` to skip the startup checks,
-`-NoVenv` to use an already prepared Python, and `-WheelDir DIR` for offline
-dependency installation (use Windows wheels matching the runner's Python).
-`-Python` selects the interpreter (default `python`).
-
-The Windows GUI is checked with `--startup-check` and, when QEMU is bundled,
-`--check-bundled-qemu`.  `build-windows-qemu.ps1` also checks the QEMU binary
-by running `-M help` twice: once from the build tree and once from the DLL
-bundle.
+`build-windows-cross.sh` produces `build-windows/qemu-bundle/` with
+`qemu-system-riscv32.exe` and the Windows runtime DLLs.  The portable packager
+adds the GUI sources, Python, Qt/PySide6, and QEMU, then creates the final exe.
 
 ### Windows GitLab jobs
 
-`build-windows-job` and `package-windows-job` run on a Windows runner tagged
-`windows` (adjust the tag in `.gitlab-ci.yml` if yours differs).  They publish:
+`build-windows-job` and `package-windows-job` run on the Linux Docker image
+above (`qemu-tasman-win-builder:42`), not on a Windows runner.  They publish:
 
 * `build-windows/qemu-bundle/`
 * `artifacts/tasman-gui-windows-x64.exe`
 * `artifacts/tasman-gui-windows-x64.exe.sha256`
 
-The runner needs MSYS2 and a 64-bit Python.  `build-windows-job` passes
-`-InstallDeps` unless `TASMAN_WINDOWS_INSTALL_DEPS=0` is set; use that
-variable if the MSYS2 packages are preinstalled.  The package job uses
-`TASMAN_WINDOWS_PYTHON` if set, and accepts `TASMAN_WINDOWS_WHEEL_DIR` and
-`TASMAN_WINDOWS_NO_VENV=1` for an offline/PySide6-prepared runner.
+The final exe is unsigned and uses 7-Zip self-extraction to a temporary
+directory at startup.  Test it on Windows 11 before distribution.
 
 ## Typical session
 
@@ -325,8 +325,8 @@ Then select **External stimulus endpoint** and enter
 | `tasman_gui/qtcompat.py` | PySide6/PyQt6 import shim |
 | `tasman_gui/app.py` | application bootstrap and CLI options |
 | `pack-linux-x64.sh` | Linux x86_64 PyInstaller packaging |
-| `build-windows-qemu.ps1` | native MSYS2/MinGW Windows QEMU build and DLL bundle |
-| `pack-windows-x64.ps1` | Windows 11 x64 PyInstaller packaging |
+| `build-windows-cross.sh` | Linux/MinGW cross-build of Windows QEMU and DLL bundle |
+| `make-windows-portable.sh` | portable Windows Python/PySide6 7-Zip SFX packager |
 
 The protocol is request/reply: QEMU sends `TADC` plus a batch of virtual
 timestamps and the GUI replies with one signed 32-bit microvolt value per

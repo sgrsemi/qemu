@@ -222,9 +222,10 @@ A Linux x86_64 executable can be produced with
 `tools/tasman-gui/pack-linux-x64.sh` (PyInstaller). The GitLab pipeline's
 `package-gui-job` runs that script with `--bundle-qemu`, using the
 `qemu-system-riscv32` artifact from `build-job`, and publishes the packaged
-executable as an artifact. A Windows 11 x64 build is produced natively with
-MSYS2/MinGW and PyInstaller by the `build-windows-job` and
-`package-windows-job` jobs, including QEMU and its runtime DLLs.
+executable as an artifact. A Windows 11 x64 build is produced by
+cross-compiling QEMU with MinGW in the separate Fedora Windows builder image;
+the GUI is packaged there as a portable Python/PySide6 7-Zip self-extracting
+executable by `build-windows-cross.sh` and `make-windows-portable.sh`.
 
 ## Extending NICE instructions
 

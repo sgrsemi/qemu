@@ -9,6 +9,23 @@ from the decorator names mapped below.
 
 from __future__ import annotations
 
+import os
+import sys
+from pathlib import Path
+
+# In the portable Windows payload PySide6 lives under python/Lib/site-packages.
+# Point Qt at its plugin directory explicitly; this is harmless for normal
+# PyInstaller and development layouts.
+_plugin_dir = (
+    Path(sys.executable).resolve().parent
+    / "Lib"
+    / "site-packages"
+    / "PySide6"
+    / "plugins"
+)
+if _plugin_dir.is_dir() and not os.environ.get("QT_PLUGIN_PATH"):
+    os.environ["QT_PLUGIN_PATH"] = str(_plugin_dir)
+
 try:  # pragma: no cover - import selection is environment dependent
     from PySide6 import QtCore, QtGui, QtWidgets
     from PySide6.QtCore import (

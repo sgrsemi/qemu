@@ -280,18 +280,28 @@ def _build_dir_candidates() -> tuple[str, ...]:
 
 
 def _bundle_roots() -> list[Path]:
-    """Directories that may contain a QEMU binary bundled by PyInstaller."""
+    """Directories that may contain a QEMU binary bundled with the GUI.
 
-    if not getattr(sys, "frozen", False):
-        return []
+    PyInstaller uses ``sys._MEIPASS`` and, for onedir builds, an
+    ``_internal`` directory.  The portable Windows layout stores QEMU as a
+    sibling of the embedded ``python`` directory, so the parent of the Python
+    executable is searched as well.
+    """
+
     roots: list[Path] = []
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         roots.append(Path(meipass))
     executable_dir = Path(sys.executable).resolve().parent
-    for candidate in (executable_dir, executable_dir / "_internal"):
-        if candidate not in roots:
-            roots.append(candidate)
+    if getattr(sys, "frozen", False):
+        candidates = (executable_dir, executable_dir / "_internal")
+    else:
+        # Portable layout: <root>/python/pythonw.exe with <root>/qemu/.
+        candidates = (executable_dir.parent,)
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved not in roots:
+            roots.append(resolved)
     return roots
 
 
@@ -308,16 +318,18 @@ def _ensure_executable(path: Path) -> bool:
 
 
 def find_bundled_qemu() -> str | None:
-    """Return the QEMU binary shipped inside a PyInstaller bundle, if any."""
+    """Return the QEMU binary shipped inside a frozen or portable payload."""
 
-    names = [QEMU_BASENAME]
-    if os.name == "nt":
-        names.append(QEMU_BASENAME + ".exe")
+    names = [QEMU_BASENAME, QEMU_BASENAME + ".exe"]
     for root in _bundle_roots():
         for name in names:
             for relative in (Path("qemu") / name, Path(name)):
                 candidate = root / relative
-                if candidate.is_file() and _ensure_executable(candidate):
+                if (
+                    candidate.is_file()
+                    and _ensure_executable(candidate)
+                    and _host_binary_compatible(candidate)
+                ):
                     return str(candidate.resolve())
     return None
 
@@ -364,9 +376,7 @@ def find_default_qemu(
             resolved = candidate_root.resolve()
             if resolved not in roots:
                 roots.append(resolved)
-    names = [QEMU_BASENAME]
-    if os.name == "nt":
-        names.append(QEMU_BASENAME + ".exe")
+    names = [QEMU_BASENAME, QEMU_BASENAME + ".exe"]
     for search_root in roots:
         for subdir in _build_dir_candidates():
             for name in names:
@@ -380,7 +390,7 @@ def find_default_qemu(
 
     for name in names:
         found = shutil.which(name)
-        if found:
+        if found and _host_binary_compatible(Path(found)):
             return str(Path(found).resolve())
     return None
 

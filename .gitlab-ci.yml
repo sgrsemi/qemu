@@ -47,29 +47,25 @@ build-job:       # This job runs in the build stage, which runs first.
       - build/qemu-system-riscv32
     expire_in: 1 hour
 
-build-windows-job: # Native Windows 11 x64 QEMU build with MSYS2/MinGW64.
+build-windows-job: # Cross-build Windows QEMU on Linux in the Windows builder.
+  # Build and push tests/docker/fedora42-win-builder.docker as
+  # qemu-tasman-win-builder:42 before running this job.
   stage: build
-  # Adjust to the tag of your Windows 11 runner.
+  image:
+    name: qemu-tasman-win-builder:42
+    pull_policy: always
   tags:
-    - windows
+    - docker
   timeout: 2h
   script:
-    - |
-      $ErrorActionPreference = "Stop"
-      curl.exe -k --header "JOB-TOKEN: $env:CI_JOB_TOKEN" `
-        "https://192.168.9.102:7443/api/v4/projects/$env:CI_PROJECT_ID/packages/generic/build-dependencies/subprojects/20261124/subprojects.tar.xz" `
-        --output subprojects.tar.xz
-      if ($LASTEXITCODE -ne 0) { throw "subprojects download failed" }
-      $psArgs = @(
-        "-NoProfile", "-ExecutionPolicy", "Bypass",
-        "-File", ".\tools\tasman-gui\build-windows-qemu.ps1",
-        "-SubprojectsArchive", ".\subprojects.tar.xz"
-      )
-      if ($env:TASMAN_WINDOWS_INSTALL_DEPS -ne "0") {
-        $psArgs += "-InstallDeps"
-      }
-      powershell @psArgs
-      if ($LASTEXITCODE -ne 0) { throw "Windows QEMU build failed" }
+    - mkdir -p build-windows
+    - cd build-windows
+    - 'curl -k --header "JOB-TOKEN: $CI_JOB_TOKEN"
+      "https://192.168.9.102:7443/api/v4/projects/$CI_PROJECT_ID/packages/generic/build-dependencies/subprojects/20261124/subprojects.tar.xz"
+      --output subprojects.tar.xz'
+    - tar -xf subprojects.tar.xz -C ..
+    - cd ..
+    - ./tools/tasman-gui/build-windows-cross.sh build-windows
   artifacts:
     name: "qemu-windows-$CI_COMMIT_SHORT_SHA"
     paths:
@@ -154,42 +150,23 @@ package-gui-job: # Bundle the GUI and the QEMU built above into one executable.
       - artifacts/tasman-gui-linux-x64.sha256
     expire_in: 1 week
 
-package-windows-job: # Bundle the GUI and QEMU into a Windows 11 x64 executable.
+package-windows-job: # Build the portable Windows GUI exe on Linux.
   stage: package
-  # Adjust to the tag of your Windows 11 runner.
+  image:
+    name: qemu-tasman-win-builder:42
+    pull_policy: always
   tags:
-    - windows
+    - docker
   dependencies:
     - build-windows-job
-  variables:
-    QT_QPA_PLATFORM: "offscreen"
   script:
-    - |
-      $ErrorActionPreference = "Stop"
-      $psArgs = @(
-        "-NoProfile", "-ExecutionPolicy", "Bypass",
-        "-File", ".\tools\tasman-gui\pack-windows-x64.ps1",
-        "-BundleQemuDir", ".\build-windows\qemu-bundle"
-      )
-      if ($env:TASMAN_WINDOWS_PYTHON) {
-        $psArgs += @("-Python", $env:TASMAN_WINDOWS_PYTHON)
-      }
-      if ($env:TASMAN_WINDOWS_WHEEL_DIR) {
-        $psArgs += @("-WheelDir", $env:TASMAN_WINDOWS_WHEEL_DIR)
-      }
-      if ($env:TASMAN_WINDOWS_NO_VENV -eq "1") {
-        $psArgs += "-NoVenv"
-      }
-      powershell @psArgs
-      if ($LASTEXITCODE -ne 0) { throw "Windows GUI packaging failed" }
-      New-Item -ItemType Directory -Force -Path artifacts | Out-Null
-      Copy-Item "tools\tasman-gui\dist\tasman-gui.exe" `
-        "artifacts\tasman-gui-windows-x64.exe" -Force
-      $hash = (Get-FileHash "artifacts\tasman-gui-windows-x64.exe" `
-        -Algorithm SHA256).Hash.ToLower()
-      "$hash  tasman-gui-windows-x64.exe" |
-        Set-Content "artifacts\tasman-gui-windows-x64.exe.sha256" -Encoding ASCII
-      Get-ChildItem artifacts | Format-Table Name, Length
+    - chmod +x tools/tasman-gui/make-windows-portable.sh
+    - ./tools/tasman-gui/make-windows-portable.sh
+      --qemu-bundle build-windows/qemu-bundle
+      --output artifacts/tasman-gui-windows-x64.exe
+    - cd artifacts
+    - sha256sum tasman-gui-windows-x64.exe > tasman-gui-windows-x64.exe.sha256
+    - ls -lh
   artifacts:
     name: "tasman-gui-windows-x64-$CI_COMMIT_SHORT_SHA"
     paths:

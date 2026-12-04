@@ -296,6 +296,21 @@ class DiscoveryTests(unittest.TestCase):
                 )
             self.assertEqual(Path(found or ""), override.resolve())
 
+    def test_finds_portable_qemu_near_python(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            python_dir = root / "python"
+            python_dir.mkdir()
+            fake_python = make_executable(python_dir / "pythonw.exe")
+            target = make_executable(
+                root / "qemu" / "qemu-system-riscv32.exe"
+            )
+            with mock.patch.object(
+                qemu.sys, "executable", str(fake_python)
+            ):
+                found = qemu.find_bundled_qemu()
+            self.assertEqual(Path(found or ""), target.resolve())
+
     def test_path_lookup_when_no_build(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

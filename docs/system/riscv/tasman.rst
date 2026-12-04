@@ -165,9 +165,11 @@ over a loopback TCP socket. See ``tools/tasman-gui/README.md`` for
 installation and usage. A Linux x86_64 executable can be built with
 ``tools/tasman-gui/pack-linux-x64.sh``; the GitLab pipeline also bundles the
 ``qemu-system-riscv32`` built in its build stage into that executable. The
-Windows 11 build uses the native MSYS2/MinGW QEMU build and PyInstaller via
-``tools/tasman-gui/build-windows-qemu.ps1`` and
-``tools/tasman-gui/pack-windows-x64.ps1``.
+Windows 11 build uses a separate Fedora Linux builder image: QEMU is
+cross-compiled with MinGW, and the GUI is shipped as a portable
+Python/PySide6 7-Zip self-extracting executable built by
+``tools/tasman-gui/build-windows-cross.sh`` and
+``tools/tasman-gui/make-windows-portable.sh``.
 
 The frontend is a host-side development tool and is not required to build or
 run the emulator. It uses PySide6 (or PyQt6) and does not modify QEMU's
