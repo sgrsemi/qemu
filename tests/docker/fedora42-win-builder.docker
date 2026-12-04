@@ -89,15 +89,18 @@ RUN printf 'PySide6-Essentials>=6.5\n' > /tmp/win-requirements.txt \
         --dest /opt/windows-wheels \
         -r /tmp/win-requirements.txt
 
-# 7-Zip self-extracting module (7zSD.sfx) for the final single exe.
-# 7-Zip's versioned /a/ URLs are not stable; this is the long-lived 23.01
-# extra archive linked from the official download page.
-RUN curl -fsSL https://www.7-zip.org/a/7z2301-extra.7z \
-        -o /tmp/7z-extra.7z \
-    && mkdir -p /opt/7z-extra \
-    && 7za x -y -o/opt/7z-extra /tmp/7z-extra.7z >/dev/null \
-    && test -f /opt/7z-extra/7zSD.sfx \
-    && rm -f /tmp/7z-extra.7z
+# 7-Zip SFX module (7zSD.sfx) for the final single exe.  Recent 7-Zip Extra
+# archives no longer ship the installer SFX modules; they live in the LZMA
+# SDK under bin/.  Use the long-lived 23.01 SDK linked from the official
+# download page.
+RUN curl -fsSL https://www.7-zip.org/a/lzma2301.7z \
+        -o /tmp/lzma-sdk.7z \
+    && mkdir -p /opt/lzma-sdk /opt/7z-extra \
+    && 7za x -y -o/opt/lzma-sdk /tmp/lzma-sdk.7z >/dev/null \
+    && sfx="$(find /opt/lzma-sdk -type f -name 7zSD.sfx -print -quit)" \
+    && test -n "$sfx" \
+    && cp "$sfx" /opt/7z-extra/7zSD.sfx \
+    && rm -rf /opt/lzma-sdk /tmp/lzma-sdk.7z
 
 # Visual C++ runtime DLLs for the Windows Python/PySide6 payload.  Windows 11
 # usually provides these, but bundling them makes the portable exe robust.
