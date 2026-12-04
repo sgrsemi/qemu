@@ -93,6 +93,16 @@ class PackScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Linux x86_64 ELF", result.stderr)
 
+    def test_missing_wheel_dir_fails(self) -> None:
+        result = self.run_script(
+            "--dry-run",
+            "--no-venv",
+            "--wheel-dir",
+            "/no/such/wheelhouse",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("wheel-dir directory not found", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

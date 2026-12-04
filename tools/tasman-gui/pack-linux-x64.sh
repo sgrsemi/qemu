@@ -19,6 +19,7 @@ SMOKE=1
 RECREATE_VENV=0
 DRY_RUN=0
 BUNDLE_QEMU=""
+WHEEL_DIR=""
 
 usage() {
     cat <<EOF
@@ -34,6 +35,7 @@ Options:
   --onefile           Produce one self-extracting executable (default)
   --onedir            Produce a directory with the executable and libraries
   --bundle-qemu PATH  Include a Linux x86_64 qemu-system-riscv32 in the bundle
+  --wheel-dir DIR     Install build dependencies from local wheels only (offline)
   --no-smoke          Skip the final \`--help\` smoke test
   --dry-run           Print the build command without installing or building
   -h, --help          Show this help
@@ -47,7 +49,8 @@ Environment:
 The resulting executable bundles PySide6/Qt and the GUI code.  With
 --bundle-qemu it also includes the given qemu-system-riscv32 binary.  It does
 not bundle QEMU's shared libraries; select it in the GUI, put it on PATH, or
-set TASMAN_QEMU for non-bundled runs.
+set TASMAN_QEMU for non-bundled runs.  Use --wheel-dir to create the
+virtualenv from a local wheelhouse without network access.
 EOF
 }
 
@@ -79,6 +82,11 @@ while [[ $# -gt 0 ]]; do
         --bundle-qemu)
             [[ $# -ge 2 ]] || die "--bundle-qemu requires a path"
             BUNDLE_QEMU="$2"
+            shift
+            ;;
+        --wheel-dir)
+            [[ $# -ge 2 ]] || die "--wheel-dir requires a path"
+            WHEEL_DIR="$2"
             shift
             ;;
         --no-smoke)
@@ -160,6 +168,12 @@ PY
     fi
 fi
 
+if [[ -n "$WHEEL_DIR" ]]; then
+    WHEEL_DIR="$(realpath -m -- "$WHEEL_DIR")"
+    [[ -d "$WHEEL_DIR" ]] || \
+        die "--wheel-dir directory not found: $WHEEL_DIR"
+fi
+
 if [[ "$USE_VENV" == 1 ]]; then
     VENV_PY="$VENV_DIR/bin/python"
     BUILD_PY="$VENV_PY"
@@ -186,8 +200,15 @@ if [[ "$USE_VENV" == 1 ]]; then
         if ! "$BUILD_PY" -c \
             'import importlib.util as u; raise SystemExit(0 if (u.find_spec("PyInstaller") and (u.find_spec("PySide6") or u.find_spec("PyQt6"))) else 1)' \
             >/dev/null 2>&1; then
-            echo "Installing build dependencies (PyInstaller + Qt bindings)"
-            "$BUILD_PY" -m pip install -r "$ROOT/requirements-build.txt"
+            if [[ -n "$WHEEL_DIR" ]]; then
+                echo "Installing build dependencies from $WHEEL_DIR"
+                "$BUILD_PY" -m pip install --no-index \
+                    --find-links "$WHEEL_DIR" \
+                    -r "$ROOT/requirements-build.txt"
+            else
+                echo "Installing build dependencies (PyInstaller + Qt bindings)"
+                "$BUILD_PY" -m pip install -r "$ROOT/requirements-build.txt"
+            fi
         fi
     fi
 else
