@@ -59,7 +59,7 @@ RUN dnf install -y \
         mingw64-pixman \
         mingw64-zlib \
         mingw64-gettext \
-        mingw64-libiconv \
+        mingw64-win-iconv \
         mingw64-pcre2 \
         mingw64-libffi \
         mingw64-pkg-config \
