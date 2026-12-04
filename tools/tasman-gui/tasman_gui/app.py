@@ -66,7 +66,19 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=argparse.SUPPRESS,
     )
+    parser.add_argument(
+        "--startup-check",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
     return parser
+
+
+def _write(stream, message: str) -> None:
+    """Write diagnostics when PyInstaller --windowed leaves stdio as None."""
+
+    if stream is not None:
+        print(message, file=stream)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -78,12 +90,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         path = find_bundled_qemu()
         if path:
-            print(path)
+            _write(sys.stdout, path)
             return 0
-        print(
-            "tasman-gui: no bundled qemu-system-riscv32 found",
-            file=sys.stderr,
-        )
+        _write(sys.stderr, "tasman-gui: no bundled qemu-system-riscv32 found")
         return 1
 
     if args.check_qemu:
@@ -91,9 +100,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         path = find_default_qemu()
         if path:
-            print(path)
+            _write(sys.stdout, path)
             return 0
-        print("tasman-gui: no qemu-system-riscv32 found", file=sys.stderr)
+        _write(sys.stderr, "tasman-gui: no qemu-system-riscv32 found")
         return 1
 
     # Import Qt only after argument parsing so --help, --version and the
@@ -102,10 +111,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         from .main_window import MainWindow
         from .qtcompat import QApplication
     except ImportError as exc:
-        print(f"tasman-gui: {exc}", file=sys.stderr)
+        _write(sys.stderr, f"tasman-gui: {exc}")
         return 2
 
-    app = QApplication([sys.argv[0], *qt_args])
+    try:
+        app = QApplication([sys.argv[0], *qt_args])
+    except Exception as exc:  # pragma: no cover - platform plugin failure
+        _write(sys.stderr, f"tasman-gui: cannot create QApplication: {exc}")
+        return 2
     app.setOrganizationName("Tasman")
     app.setApplicationName("Tasman Emulator GUI")
     app.setApplicationVersion(__version__)
@@ -128,7 +141,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if "icount" in initial:
         initial["deterministic_timing"] = initial.pop("icount")
 
-    window = MainWindow(initial=initial)
+    try:
+        window = MainWindow(initial=initial)
+    except Exception as exc:  # pragma: no cover - startup diagnostics
+        _write(sys.stderr, f"tasman-gui: cannot create main window: {exc}")
+        return 2
+    if args.startup_check:
+        window.close()
+        return 0
     window.show()
     return app.exec()
 

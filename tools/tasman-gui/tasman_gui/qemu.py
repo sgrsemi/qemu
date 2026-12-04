@@ -44,6 +44,8 @@ BUILD_DIR_CANDIDATES = (
     "build",
     "build1",
     "build-riscv32",
+    "build-windows",
+    os.path.join("build-windows", "qemu-bundle"),
     os.path.join("build", "tasman"),
 )
 

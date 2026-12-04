@@ -47,6 +47,35 @@ build-job:       # This job runs in the build stage, which runs first.
       - build/qemu-system-riscv32
     expire_in: 1 hour
 
+build-windows-job: # Native Windows 11 x64 QEMU build with MSYS2/MinGW64.
+  stage: build
+  # Adjust to the tag of your Windows 11 runner.
+  tags:
+    - windows
+  timeout: 2h
+  script:
+    - |
+      $ErrorActionPreference = "Stop"
+      curl.exe -k --header "JOB-TOKEN: $env:CI_JOB_TOKEN" `
+        "https://192.168.9.102:7443/api/v4/projects/$env:CI_PROJECT_ID/packages/generic/build-dependencies/subprojects/20261124/subprojects.tar.xz" `
+        --output subprojects.tar.xz
+      if ($LASTEXITCODE -ne 0) { throw "subprojects download failed" }
+      $psArgs = @(
+        "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", ".\tools\tasman-gui\build-windows-qemu.ps1",
+        "-SubprojectsArchive", ".\subprojects.tar.xz"
+      )
+      if ($env:TASMAN_WINDOWS_INSTALL_DEPS -ne "0") {
+        $psArgs += "-InstallDeps"
+      }
+      powershell @psArgs
+      if ($LASTEXITCODE -ne 0) { throw "Windows QEMU build failed" }
+  artifacts:
+    name: "qemu-windows-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - build-windows/qemu-bundle/
+    expire_in: 1 week
+
 unit-test-job:   # This job runs in the test stage.
   stage: test    # It only starts when the job in the build stage completes successfully.
   image:
@@ -123,6 +152,49 @@ package-gui-job: # Bundle the GUI and the QEMU built above into one executable.
     paths:
       - artifacts/tasman-gui-linux-x64
       - artifacts/tasman-gui-linux-x64.sha256
+    expire_in: 1 week
+
+package-windows-job: # Bundle the GUI and QEMU into a Windows 11 x64 executable.
+  stage: package
+  # Adjust to the tag of your Windows 11 runner.
+  tags:
+    - windows
+  dependencies:
+    - build-windows-job
+  variables:
+    QT_QPA_PLATFORM: "offscreen"
+  script:
+    - |
+      $ErrorActionPreference = "Stop"
+      $psArgs = @(
+        "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", ".\tools\tasman-gui\pack-windows-x64.ps1",
+        "-BundleQemuDir", ".\build-windows\qemu-bundle"
+      )
+      if ($env:TASMAN_WINDOWS_PYTHON) {
+        $psArgs += @("-Python", $env:TASMAN_WINDOWS_PYTHON)
+      }
+      if ($env:TASMAN_WINDOWS_WHEEL_DIR) {
+        $psArgs += @("-WheelDir", $env:TASMAN_WINDOWS_WHEEL_DIR)
+      }
+      if ($env:TASMAN_WINDOWS_NO_VENV -eq "1") {
+        $psArgs += "-NoVenv"
+      }
+      powershell @psArgs
+      if ($LASTEXITCODE -ne 0) { throw "Windows GUI packaging failed" }
+      New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+      Copy-Item "tools\tasman-gui\dist\tasman-gui.exe" `
+        "artifacts\tasman-gui-windows-x64.exe" -Force
+      $hash = (Get-FileHash "artifacts\tasman-gui-windows-x64.exe" `
+        -Algorithm SHA256).Hash.ToLower()
+      "$hash  tasman-gui-windows-x64.exe" |
+        Set-Content "artifacts\tasman-gui-windows-x64.exe.sha256" -Encoding ASCII
+      Get-ChildItem artifacts | Format-Table Name, Length
+  artifacts:
+    name: "tasman-gui-windows-x64-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - artifacts/tasman-gui-windows-x64.exe
+      - artifacts/tasman-gui-windows-x64.exe.sha256
     expire_in: 1 week
 
 deploy-job:      # This job runs in the deploy stage.

@@ -164,7 +164,10 @@ sine, square, sawtooth, triangle or DC waveforms, with deterministic noise,
 over a loopback TCP socket. See ``tools/tasman-gui/README.md`` for
 installation and usage. A Linux x86_64 executable can be built with
 ``tools/tasman-gui/pack-linux-x64.sh``; the GitLab pipeline also bundles the
-``qemu-system-riscv32`` built in its build stage into that executable.
+``qemu-system-riscv32`` built in its build stage into that executable. The
+Windows 11 build uses the native MSYS2/MinGW QEMU build and PyInstaller via
+``tools/tasman-gui/build-windows-qemu.ps1`` and
+``tools/tasman-gui/pack-windows-x64.ps1``.
 
 The frontend is a host-side development tool and is not required to build or
 run the emulator. It uses PySide6 (or PyQt6) and does not modify QEMU's

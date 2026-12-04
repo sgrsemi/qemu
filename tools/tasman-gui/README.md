@@ -31,6 +31,8 @@ and UART/QEMU-log tabs on the right.
   can be used instead.
 * **Process control** – start, stop (SIGTERM, then SIGKILL after 3 s),
   restart, elapsed time, exit status, QEMU stderr, and the last command line.
+* **Windows 11 packaging** – a native MSYS2/MinGW QEMU build and a PyInstaller
+  `tasman-gui.exe` that bundles QEMU and its runtime DLLs.
 
 ## Requirements
 
@@ -196,6 +198,64 @@ It then publishes `artifacts/tasman-gui-linux-x64` plus a SHA-256 file with
 the job artifact.  The `gui-test-job` runs the headless GUI tests against
 the same built QEMU.  No `pip` or `apt-get` commands run in the pipeline.
 
+## Windows 11 packaging
+
+Windows packaging is native: PyInstaller and QEMU are built on Windows, not
+cross-compiled from Linux.
+
+Prerequisites on the Windows 11 x64 machine:
+
+* MSYS2 with the MinGW64 environment (`C:\msys64`, or set `MSYS2_ROOT`)
+* Python 3.10 or newer, 64-bit
+* PySide6 and PyInstaller (the pack script creates `.venv-pack` and installs
+  them unless `-NoVenv` is used)
+
+Build QEMU and its runtime bundle:
+
+```powershell
+# -InstallDeps runs pacman and needs access to the MSYS2 repositories.
+.\tools\tasman-gui\build-windows-qemu.ps1 `
+    -InstallDeps `
+    -SubprojectsArchive .\subprojects.tar.xz
+```
+
+This creates `build-windows\qemu-bundle\` containing
+`qemu-system-riscv32.exe` and the MinGW DLLs it needs.
+
+Package the GUI:
+
+```powershell
+.\tools\tasman-gui\pack-windows-x64.ps1 `
+    -BundleQemuDir .\build-windows\qemu-bundle
+```
+
+The result is `dist\tasman-gui.exe`, a windowed one-file executable with the
+GUI, Qt, QEMU, and QEMU's DLLs.  Useful options: `-OneDir` for a directory
+bundle, `-Console` for a console build, `-NoSmoke` to skip the startup checks,
+`-NoVenv` to use an already prepared Python, and `-WheelDir DIR` for offline
+dependency installation (use Windows wheels matching the runner's Python).
+`-Python` selects the interpreter (default `python`).
+
+The Windows GUI is checked with `--startup-check` and, when QEMU is bundled,
+`--check-bundled-qemu`.  `build-windows-qemu.ps1` also checks the QEMU binary
+by running `-M help` twice: once from the build tree and once from the DLL
+bundle.
+
+### Windows GitLab jobs
+
+`build-windows-job` and `package-windows-job` run on a Windows runner tagged
+`windows` (adjust the tag in `.gitlab-ci.yml` if yours differs).  They publish:
+
+* `build-windows/qemu-bundle/`
+* `artifacts/tasman-gui-windows-x64.exe`
+* `artifacts/tasman-gui-windows-x64.exe.sha256`
+
+The runner needs MSYS2 and a 64-bit Python.  `build-windows-job` passes
+`-InstallDeps` unless `TASMAN_WINDOWS_INSTALL_DEPS=0` is set; use that
+variable if the MSYS2 packages are preinstalled.  The package job uses
+`TASMAN_WINDOWS_PYTHON` if set, and accepts `TASMAN_WINDOWS_WHEEL_DIR` and
+`TASMAN_WINDOWS_NO_VENV=1` for an offline/PySide6-prepared runner.
+
 ## Typical session
 
 1. Start the GUI.  It detects `build-linux/qemu-system-riscv32`.
@@ -264,6 +324,9 @@ Then select **External stimulus endpoint** and enter
 | `tasman_gui/waveform_preview.py` | `QPainter` waveform preview |
 | `tasman_gui/qtcompat.py` | PySide6/PyQt6 import shim |
 | `tasman_gui/app.py` | application bootstrap and CLI options |
+| `pack-linux-x64.sh` | Linux x86_64 PyInstaller packaging |
+| `build-windows-qemu.ps1` | native MSYS2/MinGW Windows QEMU build and DLL bundle |
+| `pack-windows-x64.ps1` | Windows 11 x64 PyInstaller packaging |
 
 The protocol is request/reply: QEMU sends `TADC` plus a batch of virtual
 timestamps and the GUI replies with one signed 32-bit microvolt value per
