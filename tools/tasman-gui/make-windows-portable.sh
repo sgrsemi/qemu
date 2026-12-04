@@ -177,13 +177,16 @@ fi
 [[ "$(head -c 2 "$OUTPUT")" == "MZ" ]] || die "output is not a Windows PE file"
 
 # Structural checks; the executable itself must be tested on Windows.
-"$SEVENZ" l "$payload" | grep -q 'qemu/qemu-system-riscv32.exe' || \
+# Capture the listing first: with pipefail, `7za l | grep -q` can make 7za
+# exit 141 when grep stops reading early on the large archive.
+listing="$("$SEVENZ" l "$payload")"
+grep -q 'qemu/qemu-system-riscv32.exe' <<<"$listing" || \
     die "QEMU missing from payload"
-"$SEVENZ" l "$payload" | grep -q 'python/pythonw.exe' || \
+grep -q 'python/pythonw.exe' <<<"$listing" || \
     die "pythonw.exe missing from payload"
-"$SEVENZ" l "$payload" | grep -q 'app/tasman-gui.py' || \
+grep -q 'app/tasman-gui.py' <<<"$listing" || \
     die "GUI entry point missing from payload"
-"$SEVENZ" l "$payload" | grep -q 'PySide6' || \
+grep -q 'PySide6' <<<"$listing" || \
     die "PySide6 missing from payload"
 
 echo "Windows GUI executable: $OUTPUT"

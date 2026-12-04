@@ -70,9 +70,9 @@ fi
 
 echo "Building qemu-system-riscv32.exe..."
 if [[ -n "$JOBS" ]]; then
-    ninja -C "$BUILD_DIR" -j "$JOBS" qemu-system-riscv32
+    ninja -C "$BUILD_DIR" -j "$JOBS" qemu-system-riscv32.exe
 else
-    ninja -C "$BUILD_DIR" qemu-system-riscv32
+    ninja -C "$BUILD_DIR" qemu-system-riscv32.exe
 fi
 
 EXE="$BUILD_DIR/qemu-system-riscv32.exe"
