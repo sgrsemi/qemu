@@ -90,7 +90,9 @@ RUN printf 'PySide6-Essentials>=6.5\n' > /tmp/win-requirements.txt \
         -r /tmp/win-requirements.txt
 
 # 7-Zip self-extracting module (7zSD.sfx) for the final single exe.
-RUN curl -fsSL https://www.7-zip.org/a/7z2409-extra.7z \
+# 7-Zip's versioned /a/ URLs are not stable; this is the long-lived 23.01
+# extra archive linked from the official download page.
+RUN curl -fsSL https://www.7-zip.org/a/7z2301-extra.7z \
         -o /tmp/7z-extra.7z \
     && mkdir -p /opt/7z-extra \
     && 7za x -y -o/opt/7z-extra /tmp/7z-extra.7z >/dev/null \
