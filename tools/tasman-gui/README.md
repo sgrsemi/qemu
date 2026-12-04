@@ -1,0 +1,205 @@
+# Tasman Emulator GUI
+
+A Qt frontend for the Tasman `tasman_emu` machine in this QEMU tree.  It
+starts `qemu-system-riscv32`, streams the guest UART to a console view, and
+can inject ADC1 stimulus samples through QEMU's external-stimulus protocol.
+
+The GUI is a single-window application with a configuration panel on the left
+and UART/QEMU-log tabs on the right.
+
+## Features
+
+* **QEMU target defaults** – the executable is auto-detected from
+  `TASMAN_QEMU`, `build-linux/`, `build/`, `build1/`, or `PATH`, and the
+  target defaults to `tasman_emu` (`-M tasman_emu`).  The executable, target,
+  image and extra arguments can all be changed in the GUI and are remembered
+  between runs with `QSettings`.
+* **ELF selection** – file dialog, drag-and-drop, recent-file menu, and
+  validation of 32-bit little-endian RISC-V ELF images.  Raw images are
+  accepted with a warning and are loaded at the flash base by the machine.
+* **Semihosting** – one checkbox adds
+  `-semihosting-config enable=on,target=native`; the semihosting target
+  (`native`/`gdb`/`auto`) and optional arguments are editable.
+* **Continuous UART output** – QEMU is run with
+  `-display none -monitor none -serial stdio`; stdout is streamed from a
+  worker thread into a read-only text view.  Autoscroll, ANSI stripping,
+  clearing, and saving the log are available.
+* **ADC stimulus** – a built-in TCP stimulus server implements QEMU's
+  version 1 `TADC`/`TADR` protocol.  Choose sine, square, sawtooth, triangle
+  or DC output, set frequency, amplitude, offset, phase, deterministic noise
+  and seed, and preview the waveform.  An external Unix-socket/TCP endpoint
+  can be used instead.
+* **Process control** – start, stop (SIGTERM, then SIGKILL after 3 s),
+  restart, elapsed time, exit status, QEMU stderr, and the last command line.
+
+## Requirements
+
+* Python 3.10 or newer
+* PySide6 (preferred) **or** PyQt6, both Qt 6 bindings
+* A QEMU riscv32-softmmu build containing the Tasman machine
+
+Install the Python dependency with one of:
+
+```sh
+python3 -m pip install PySide6
+# or
+python3 -m pip install PyQt6
+```
+
+On Debian/Ubuntu, the distribution package may be used instead, for example
+`sudo apt install python3-pyside6.qtwidgets` or `sudo apt install python3-pyqt6`.
+The GUI chooses PySide6 first and falls back to PyQt6.
+
+## Running
+
+From this directory:
+
+```sh
+./tasman-gui.py
+```
+
+or install it in editable mode:
+
+```sh
+python3 -m pip install -e .
+tasman-gui
+```
+
+or run the module:
+
+```sh
+python3 -m tasman_gui
+```
+
+The GUI needs a graphical display.  On a remote machine use SSH X11
+forwarding (`ssh -X`) or run it on the desktop.  For automated smoke tests
+only, use Qt's offscreen platform:
+
+```sh
+QT_QPA_PLATFORM=offscreen ./tasman-gui.py
+```
+
+### Command line defaults
+
+```sh
+./tasman-gui.py --qemu build-linux/qemu-system-riscv32 \
+    --kernel /path/to/firmware.elf
+```
+
+Other options: `--machine`, `--semihosting`, `--adc-mode
+off|internal|external`, `--adc-endpoint`, `--extra-args`, `--icount`.
+Unknown options are passed to Qt (for example `-platform offscreen`).
+
+## Typical session
+
+1. Start the GUI.  It detects `build-linux/qemu-system-riscv32`.
+2. Choose an ELF such as `sdk/application/systests/helloworld/helloworld.elf`
+   (or drag it onto the window).
+3. Optionally enable semihosting.
+4. Press **Start emulation** (F5).  UART output appears in the first tab.
+5. To feed the ADC, choose **Built-in waveform generator**, set the waveform,
+   and start.  The GUI binds a loopback TCP port before launching QEMU and
+   passes `-global tasman-adc.stimulus=tcp:127.0.0.1:<port>`.
+6. Press **Stop emulation** (Shift+F5) when finished.
+
+### ADC stimulus defaults
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Mode | Disabled | Select *Built-in waveform generator* to inject samples |
+| Waveform | sine | sine, square, sawtooth, triangle, dc |
+| Frequency | 10 kHz | ignored for DC |
+| Amplitude | 600 mV peak | QEMU's default ADC reference is 1.2 V |
+| Offset | 600 mV | useful to keep the signal inside 0..1.2 V |
+| Phase | 0 cycles | 0.25 is a quarter period |
+| Noise | 0 mV | deterministic, keyed by timestamp and seed |
+
+The ADC test in the SDK samples at 200 kHz and expects a 50 kHz signal.  Set
+frequency to 50 kHz for that test, and enable **Deterministic virtual time**
+(`-icount shift=5,align=off,sleep=off`) to make the timestamps reproducible.
+The GUI does not change QEMU's ADC clock/reference defaults; use extra
+arguments such as
+`-global tasman-adc.clock-hz=20000000 -global tasman-adc.vref-uv=600000` if
+needed.
+
+The external mode does not start a server in the GUI.  Point it at an
+existing stimulus process, for example:
+
+```sh
+python3 scripts/tasman-adc-stimulus.py tcp:127.0.0.1:5555 \
+    --waveform sine --freq 50000 --offset-uv 600000 --amplitude-uv 600000
+```
+
+Then select **External stimulus endpoint** and enter
+`tcp:127.0.0.1:5555`.
+
+## Layout
+
+```
++---------------------------------------------------------------+
+| toolbar: Start | Stop | Restart | Open | Save | Clear          |
++---------------------+-----------------------------------------+
+| Emulator target     | UART output | QEMU log                  |
+| Semihosting         |                                           |
+| ADC stimulus        |  guest UART, continuously appended        |
+| Advanced            |                                           |
++---------------------+-----------------------------------------+
+| status: QEMU state | ADC state | elapsed                       |
++---------------------------------------------------------------+
+```
+
+## Design
+
+| Module | Responsibility |
+| --- | --- |
+| `tasman_gui/qemu.py` | executable detection, ELF inspection, command construction, `QemuProcess` |
+| `tasman_gui/stimulus.py` | `TADC`/`TADR` codec, waveform generator, TCP/Unix stimulus server |
+| `tasman_gui/main_window.py` | Qt widgets, settings, process/stimulus lifecycle |
+| `tasman_gui/waveform_preview.py` | `QPainter` waveform preview |
+| `tasman_gui/qtcompat.py` | PySide6/PyQt6 import shim |
+| `tasman_gui/app.py` | application bootstrap and CLI options |
+
+The protocol is request/reply: QEMU sends `TADC` plus a batch of virtual
+timestamps and the GUI replies with one signed 32-bit microvolt value per
+timestamp.  All integers are little-endian.  See [`docs/system/riscv/tasman.rst`](../../docs/system/riscv/tasman.rst)
+for the device-side description.
+
+## Tests
+
+The core modules do not import Qt, so they can be tested headlessly:
+
+```sh
+cd tools/tasman-gui
+python3 -m unittest discover -s tests -t . -v
+```
+
+The GUI smoke test is skipped automatically when neither PySide6 nor PyQt6 is
+installed.  On Linux, two optional end-to-end tests use the in-tree
+`qemu-system-riscv32` when it contains `tasman_emu`: one boots a tiny ELF and
+checks UART streaming, and one boots an ADC probe and checks that the internal
+stimulus server produces the expected `0800` sample (600 mV with the default
+1.2 V reference).  They are skipped when QEMU or the Tasman machine is not
+available.
+
+To run the Qt smoke test on a headless host with a real Qt installation:
+
+```sh
+QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests -t . -v
+```
+
+## Troubleshooting
+
+* **`QEMU executable not found`** – run **Detect**, set `TASMAN_QEMU`, or
+  browse to `build-linux/qemu-system-riscv32`.  On macOS the Linux binary in
+  `build-linux/` is not runnable; use the native `build/` binary.
+* **No UART output** – check the QEMU log tab for a loading or startup error.
+  The GUI always supplies `-serial stdio`; a guest that never writes UART0
+  produces no output.
+* **`Could not load ... ADI`/ADC errors** – the internal stimulus server must
+  be reachable on loopback.  Check that no firewall blocks the chosen port;
+  the GUI uses an ephemeral port by default.  The status bar shows batches,
+  samples and the latest value.
+* **Qt platform plugin error** – install the Qt platform plugin for your
+  display server (X11/Wayland) or use `QT_QPA_PLATFORM=offscreen` for tests.
+* **PySide6 import error** – install one of the bindings shown above.  Only
+  Qt 6 bindings are supported.

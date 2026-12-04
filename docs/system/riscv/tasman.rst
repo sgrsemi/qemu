@@ -152,3 +152,18 @@ Other vector operations, reduction, FFT modes and sine/cosine are not implemente
 These encodings fall through to the existing NICE plugin dispatch; without
 a matching handler they raise an illegal-instruction exception. VCSR status
 and interrupts do not model an asynchronous accelerator.
+
+Qt frontend
+-----------
+
+An optional Qt 6 frontend is available in ``tools/tasman-gui``. It runs
+``qemu-system-riscv32`` with the ``tasman_emu`` machine, loads an ELF image,
+can enable RISC-V semihosting, and displays UART0 output continuously. It
+also embeds the ADC1 external-stimulus server described above and can serve
+sine, square, sawtooth, triangle or DC waveforms, with deterministic noise,
+over a loopback TCP socket. See ``tools/tasman-gui/README.md`` for
+installation and usage.
+
+The frontend is a host-side development tool and is not required to build or
+run the emulator. It uses PySide6 (or PyQt6) and does not modify QEMU's
+machine model.

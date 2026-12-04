@@ -201,6 +201,24 @@ qtest also exposed an ECLIC routing issue, fixed by connecting the
 single hart directly. Temporary firmware, trace logs and copied
 subprojects were removed after the checks.
 
+## Qt GUI frontend
+
+[`tools/tasman-gui`](tools/tasman-gui/README.md) contains an optional Qt 6
+frontend. Start it with:
+
+```sh
+python3 -m pip install PySide6
+tools/tasman-gui/tasman-gui.py
+```
+
+It detects an in-tree `qemu-system-riscv32`, defaults to the `tasman_emu`
+machine, loads ELF images with `-kernel`, optionally enables RISC-V
+semihosting, and streams UART0 stdio output into a live text view. Built-in
+ADC stimulus generation uses the same `TADC`/`TADR` protocol described above
+over a loopback TCP socket; an external Unix-socket or TCP endpoint can be
+used instead. Core command construction, ELF inspection, the stimulus server
+and process streaming have headless unit tests documented in that directory.
+
 ## Extending NICE instructions
 
 The Tasman CPU currently implements scalar RAE arithmetic, scalar
