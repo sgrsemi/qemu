@@ -82,20 +82,74 @@ rm -rf "$BUNDLE_DIR"
 mkdir -p "$BUNDLE_DIR"
 cp "$EXE" "$BUNDLE_DIR/qemu-system-riscv32.exe"
 
-# QEMU is linked against Fedora's MinGW glib/pixman and the cross compiler's
-# runtime DLLs.  Bundle every Windows DLL from the sysroot and MinGW runtime
-# trees; the Windows package job verifies the result on its own.
+# Collect only the DLLs QEMU actually imports, recursively.  Copying every
+# DLL from the MinGW sysroot produces a >100 MiB artifact and drags in
+# unrelated gettext tools.
+OBJDUMP="${CROSS_PREFIX}objdump"
+command -v "$OBJDUMP" >/dev/null 2>&1 || \
+    die "MinGW objdump not found: $OBJDUMP"
 echo "Collecting Windows DLLs..."
-for directory in \
-    "$SYSROOT/bin" \
-    "$SYSROOT/lib" \
-    "/usr/x86_64-w64-mingw32/lib" \
-    "/usr/lib/gcc/x86_64-w64-mingw32"; do
-    if [[ -d "$directory" ]]; then
-        find "$directory" -type f -name '*.dll' \
-            -exec cp -n {} "$BUNDLE_DIR"/ \; 2>/dev/null || true
-    fi
-done
+python3 - "$BUNDLE_DIR/qemu-system-riscv32.exe" "$BUNDLE_DIR" \
+    "$SYSROOT" "$OBJDUMP" <<'PY'
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+exe = Path(sys.argv[1])
+bundle = Path(sys.argv[2])
+sysroot = Path(sys.argv[3])
+objdump = sys.argv[4]
+
+search_roots = [
+    sysroot / "bin",
+    Path("/usr/x86_64-w64-mingw32/lib"),
+    Path("/usr/lib/gcc/x86_64-w64-mingw32"),
+]
+by_name = {}
+for root in search_roots:
+    if not root.is_dir():
+        continue
+    for path in root.rglob("*"):
+        if path.is_file() and path.suffix.lower() == ".dll":
+            by_name.setdefault(path.name.lower(), path)
+
+queue = [exe]
+seen = set()
+while queue:
+    current = queue.pop()
+    try:
+        output = subprocess.check_output(
+            [objdump, "-p", str(current)],
+            text=True,
+            errors="replace",
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        continue
+    for line in output.splitlines():
+        marker = "DLL Name:"
+        if marker not in line:
+            continue
+        name = line.split(marker, 1)[1].strip()
+        key = name.lower()
+        if not name or key in seen:
+            continue
+        source = by_name.get(key)
+        if source is None:
+            # Windows system DLL; it is supplied by the target OS.
+            continue
+        destination = bundle / source.name
+        if not destination.exists():
+            shutil.copy2(source, destination)
+        seen.add(key)
+        queue.append(destination)
+
+if not seen:
+    print("error: no QEMU runtime DLLs were found", file=sys.stderr)
+    raise SystemExit(1)
+print(f"Collected {len(seen)} runtime DLLs")
+PY
 
 if ! ls "$BUNDLE_DIR"/*.dll >/dev/null 2>&1; then
     die "no runtime DLLs were collected; check the MinGW sysroot"
