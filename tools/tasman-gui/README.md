@@ -88,7 +88,9 @@ QT_QPA_PLATFORM=offscreen ./tasman-gui.py
 
 Other options: `--machine`, `--semihosting`, `--adc-mode
 off|internal|external`, `--adc-endpoint`, `--extra-args`, `--icount`.
-Unknown options are passed to Qt (for example `-platform offscreen`).
+`--check-qemu` prints the detected QEMU path and exits, which is useful for
+diagnostics.  Unknown options are passed to Qt (for example
+`-platform offscreen`).
 
 ## Packaging into a Linux x86_64 executable
 
@@ -97,7 +99,11 @@ build is host-native; the script currently refuses to run on any platform
 other than Linux x86_64.
 
 ```sh
+# GUI only
 ./pack-linux-x64.sh
+
+# GUI plus the locally built QEMU binary
+./pack-linux-x64.sh --bundle-qemu ../build-linux/qemu-system-riscv32
 ```
 
 By default it creates `.venv-pack/`, installs `requirements-build.txt`
@@ -109,12 +115,18 @@ Python environment, `--dry-run` to print the PyInstaller command,
 final `--help` check.  The script accepts `TASMAN_PACK_PYTHON`,
 `TASMAN_PACK_VENV`, `TASMAN_PACK_DIST`, and `TASMAN_PACK_WORK` overrides.
 
-The executable bundles the GUI, the selected Qt 6 binding and Qt.  It does
-**not** bundle `qemu-system-riscv32`; put the QEMU build on `PATH`, select it
-with **Detect**, or set `TASMAN_QEMU`.  When the executable is inside e.g.
-`qemu/dist/`, the GUI also searches `build-linux/` and `build/` near it.
-The bundle is host-native and still needs the target's X11/Wayland and system
-libraries; test it on the target distribution.
+`--bundle-qemu PATH` adds a Linux x86_64 `qemu-system-riscv32` ELF to the
+bundle under `qemu/`.  The GUI prefers that binary after an explicit
+`TASMAN_QEMU` override, so a packaged executable runs without a separate
+QEMU installation.  QEMU's shared libraries are not bundled; the target
+still needs the system libraries that QEMU was linked against.
+
+The executable bundles the GUI, the selected Qt 6 binding and Qt.  Without
+`--bundle-qemu` it does **not** include QEMU; put the QEMU build on `PATH`,
+select it with **Detect**, or set `TASMAN_QEMU`.  When the executable is
+inside e.g. `qemu/dist/`, the GUI also searches `build-linux/` and `build/`
+near it.  The bundle is host-native and still needs the target's
+X11/Wayland and system libraries; test it on the target distribution.
 A one-file build is large (often hundreds of MB) and extracts to a
 temporary directory at startup; use `--onedir` when startup time matters.
 
@@ -122,6 +134,23 @@ Creating a fresh virtualenv requires network access and Python's `venv`
 module.  On Debian/Ubuntu install `python3-venv` first, or use `--no-venv`
 with a preinstalled PyInstaller and Qt binding.  For an offline host,
 provision `.venv-pack` ahead of time.
+
+### GitLab pipeline
+
+The `package-gui-job` in `.gitlab-ci.yml` runs in the `package` stage after
+the build and test stages.  It downloads the `build/qemu-system-riscv32`
+artifact produced by `build-job`, runs:
+
+```sh
+tools/tasman-gui/pack-linux-x64.sh \
+    --bundle-qemu build/qemu-system-riscv32
+```
+
+and publishes `artifacts/tasman-gui-linux-x64` plus a SHA-256 file with the
+job artifact.  The `gui-test-job` runs the headless GUI tests against the
+same built QEMU.  The packaging job installs PySide6/PyInstaller into an
+isolated `.venv-pack` and caches pip downloads; it needs network access to
+PyPI on the first run.
 
 ## Typical session
 

@@ -219,7 +219,10 @@ over a loopback TCP socket; an external Unix-socket or TCP endpoint can be
 used instead. Core command construction, ELF inspection, the stimulus server
 and process streaming have headless unit tests documented in that directory.
 A Linux x86_64 executable can be produced with
-`tools/tasman-gui/pack-linux-x64.sh` (PyInstaller).
+`tools/tasman-gui/pack-linux-x64.sh` (PyInstaller). The GitLab pipeline's
+`package-gui-job` runs that script with `--bundle-qemu`, using the
+`qemu-system-riscv32` artifact from `build-job`, and publishes the packaged
+executable as an artifact.
 
 ## Extending NICE instructions
 

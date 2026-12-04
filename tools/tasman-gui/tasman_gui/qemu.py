@@ -277,17 +277,60 @@ def _build_dir_candidates() -> tuple[str, ...]:
     return BUILD_DIR_CANDIDATES
 
 
+def _bundle_roots() -> list[Path]:
+    """Directories that may contain a QEMU binary bundled by PyInstaller."""
+
+    if not getattr(sys, "frozen", False):
+        return []
+    roots: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass))
+    executable_dir = Path(sys.executable).resolve().parent
+    for candidate in (executable_dir, executable_dir / "_internal"):
+        if candidate not in roots:
+            roots.append(candidate)
+    return roots
+
+
+def _ensure_executable(path: Path) -> bool:
+    if os.name == "nt":
+        return True
+    if os.access(path, os.X_OK):
+        return True
+    try:
+        path.chmod(path.stat().st_mode | 0o111)
+    except OSError:
+        return False
+    return os.access(path, os.X_OK)
+
+
+def find_bundled_qemu() -> str | None:
+    """Return the QEMU binary shipped inside a PyInstaller bundle, if any."""
+
+    names = [QEMU_BASENAME]
+    if os.name == "nt":
+        names.append(QEMU_BASENAME + ".exe")
+    for root in _bundle_roots():
+        for name in names:
+            for relative in (Path("qemu") / name, Path(name)):
+                candidate = root / relative
+                if candidate.is_file() and _ensure_executable(candidate):
+                    return str(candidate.resolve())
+    return None
+
+
 def find_default_qemu(
     repo_root: str | os.PathLike[str] | None = None,
     env: Mapping[str, str] | None = None,
 ) -> str | None:
     """Find the most suitable qemu-system-riscv32 for this checkout.
 
-    ``TASMAN_QEMU`` takes precedence, then the usual in-tree build
-    directories near this checkout and near a packaged executable, then the
-    host ``PATH``.  Executables whose object format does not match the host
-    are skipped when possible; ``TASMAN_QEMU`` is always honoured exactly as
-    given.
+    ``TASMAN_QEMU`` takes precedence, then a QEMU binary bundled by the
+    installer, then the usual in-tree build directories near this checkout
+    and near a packaged executable, then the host ``PATH``.  Executables
+    whose object format does not match the host are skipped when possible;
+    ``TASMAN_QEMU`` is always honoured exactly as given.
     """
 
     env = os.environ if env is None else env
@@ -296,6 +339,10 @@ def find_default_qemu(
         resolved = resolve_qemu_executable(override)
         if resolved:
             return resolved
+
+    bundled = find_bundled_qemu()
+    if bundled:
+        return bundled
 
     root = Path(repo_root) if repo_root is not None else _repo_root()
     if repo_root is not None:

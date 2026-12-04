@@ -18,6 +18,7 @@ ONEDIR=0
 SMOKE=1
 RECREATE_VENV=0
 DRY_RUN=0
+BUNDLE_QEMU=""
 
 usage() {
     cat <<EOF
@@ -32,6 +33,7 @@ Options:
   --recreate-venv     Delete and recreate the virtualenv first
   --onefile           Produce one self-extracting executable (default)
   --onedir            Produce a directory with the executable and libraries
+  --bundle-qemu PATH  Include a Linux x86_64 qemu-system-riscv32 in the bundle
   --no-smoke          Skip the final \`--help\` smoke test
   --dry-run           Print the build command without installing or building
   -h, --help          Show this help
@@ -42,9 +44,10 @@ Environment:
   TASMAN_PACK_DIST    Output directory (default: $ROOT/dist)
   TASMAN_PACK_WORK    PyInstaller work directory (default: $ROOT/build)
 
-The resulting executable bundles PySide6/Qt and the GUI code.  It does not
-bundle qemu-system-riscv32; select it in the GUI, put it on PATH, or set
-TASMAN_QEMU.
+The resulting executable bundles PySide6/Qt and the GUI code.  With
+--bundle-qemu it also includes the given qemu-system-riscv32 binary.  It does
+not bundle QEMU's shared libraries; select it in the GUI, put it on PATH, or
+set TASMAN_QEMU for non-bundled runs.
 EOF
 }
 
@@ -72,6 +75,11 @@ while [[ $# -gt 0 ]]; do
             ;;
         --onedir)
             ONEDIR=1
+            ;;
+        --bundle-qemu)
+            [[ $# -ge 2 ]] || die "--bundle-qemu requires a path"
+            BUNDLE_QEMU="$2"
+            shift
             ;;
         --no-smoke)
             SMOKE=0
@@ -123,6 +131,34 @@ command -v "$PYTHON" >/dev/null 2>&1 || \
 "$PYTHON" -c 'import struct; raise SystemExit(0 if struct.calcsize("P") == 8 else 1)' || \
     die "$PYTHON must be a 64-bit interpreter to build this Linux x86_64 executable"
 [[ -f "$ENTRY" ]] || die "entry point not found: $ENTRY"
+
+if [[ -n "$BUNDLE_QEMU" ]]; then
+    BUNDLE_QEMU="$(realpath -m -- "$BUNDLE_QEMU")"
+    [[ -f "$BUNDLE_QEMU" ]] || \
+        die "--bundle-qemu file not found: $BUNDLE_QEMU"
+    [[ -x "$BUNDLE_QEMU" ]] || \
+        die "--bundle-qemu file is not executable: $BUNDLE_QEMU"
+    [[ "$(basename -- "$BUNDLE_QEMU")" == "qemu-system-riscv32" ]] || \
+        die "--bundle-qemu must be a file named qemu-system-riscv32"
+    if ! "$PYTHON" - "$BUNDLE_QEMU" <<'PY'
+import struct
+import sys
+
+with open(sys.argv[1], "rb") as stream:
+    data = stream.read(20)
+ok = (
+    len(data) == 20
+    and data[:4] == b"\x7fELF"
+    and data[4] == 2  # ELFCLASS64
+    and data[5] == 1  # little-endian
+    and struct.unpack_from("<H", data, 18)[0] == 62  # EM_X86_64
+)
+raise SystemExit(0 if ok else 1)
+PY
+    then
+        die "--bundle-qemu must be a Linux x86_64 ELF executable: $BUNDLE_QEMU"
+    fi
+fi
 
 if [[ "$USE_VENV" == 1 ]]; then
     VENV_PY="$VENV_DIR/bin/python"
@@ -196,6 +232,9 @@ if [[ "$ONEDIR" == 1 ]]; then
 else
     PYI_ARGS+=(--onefile)
 fi
+if [[ -n "$BUNDLE_QEMU" ]]; then
+    PYI_ARGS+=(--add-binary "$BUNDLE_QEMU:qemu/qemu-system-riscv32")
+fi
 PYI_ARGS+=("${BINDING_ARGS[@]}")
 PYI_ARGS+=("$ENTRY")
 
@@ -209,9 +248,23 @@ if [[ "$DRY_RUN" == 1 ]]; then
 fi
 
 echo "Building $APP_NAME ($([[ "$ONEDIR" == 1 ]] && echo onedir || echo onefile))"
+if [[ -n "$BUNDLE_QEMU" ]]; then
+    echo "Bundling QEMU: $BUNDLE_QEMU"
+fi
 mkdir -p -- "$DIST_DIR" "$WORK_DIR"
 rm -rf -- "$DIST_DIR/$APP_NAME"
 "$BUILD_PY" -m PyInstaller "${PYI_ARGS[@]}"
+
+if [[ -n "$BUNDLE_QEMU" ]]; then
+    analysis_toc="$WORK_DIR/$APP_NAME/Analysis-00.toc"
+    if [[ -f "$analysis_toc" ]]; then
+        if grep -q "qemu-system-riscv32" "$analysis_toc"; then
+            echo "Verified bundled QEMU in PyInstaller analysis."
+        else
+            echo "warning: bundled QEMU not found in $analysis_toc" >&2
+        fi
+    fi
+fi
 
 if [[ "$ONEDIR" == 1 ]]; then
     EXE="$DIST_DIR/$APP_NAME/$APP_NAME"
@@ -237,8 +290,18 @@ if [[ "$SMOKE" == 1 ]]; then
     if ! QT_QPA_PLATFORM=offscreen "$EXE" --help >/dev/null; then
         die "smoke test failed: $EXE --help"
     fi
+    if [[ -n "$BUNDLE_QEMU" ]]; then
+        if ! QT_QPA_PLATFORM=offscreen "$EXE" --check-bundled-qemu >/dev/null; then
+            die "bundled QEMU check failed: $EXE --check-bundled-qemu"
+        fi
+        echo "Bundled QEMU check passed."
+    fi
     echo "Smoke test passed."
 fi
 
 echo
-echo "Done. The executable still needs a qemu-system-riscv32 with tasman_emu."
+if [[ -n "$BUNDLE_QEMU" ]]; then
+    echo "Done. qemu-system-riscv32 is bundled; set TASMAN_QEMU to override it."
+else
+    echo "Done. The executable still needs a qemu-system-riscv32 with tasman_emu."
+fi

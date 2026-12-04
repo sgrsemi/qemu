@@ -1,7 +1,6 @@
 # This file is a template, and might need editing before it works on your project.
-# This is a sample GitLab CI/CD configuration file that should run without any modifications.
-# It demonstrates a basic 3 stage CI/CD pipeline. Instead of real tests or scripts,
-# it uses echo commands to simulate the pipeline execution.
+# This is a sample GitLab CI/CD configuration file.
+# It demonstrates a basic multi-stage CI/CD pipeline.
 #
 # A pipeline is composed of independent jobs that run scripts, grouped into stages.
 # Stages run in sequential order, but jobs within stages run in parallel.
@@ -19,6 +18,7 @@
 stages:          # List of stages for jobs, and their order of execution
   - build
   - test
+  - package
   - deploy
 
 build-job:       # This job runs in the build stage, which runs first.
@@ -72,8 +72,71 @@ lint-test-job:   # This job also runs in the test stage.
     - sleep 10
     - echo "No lint issues found."
 
+gui-test-job:    # Headless GUI core/protocol tests; needs the QEMU build.
+  stage: test
+  image:
+    name: qemu-tasman-build:26.04
+    pull_policy: if-not-present
+  tags:
+    - docker
+  dependencies:
+    - build-job
+  script:
+    - chmod +x "$CI_PROJECT_DIR/build/qemu-system-riscv32"
+    - cd tools/tasman-gui
+    - TASMAN_QEMU="$CI_PROJECT_DIR/build/qemu-system-riscv32" python3 -m unittest discover -s tests -t . -v
+
+package-gui-job: # Bundle the GUI and the QEMU built above into one executable.
+  # If the runner cannot reach PyPI directly, set a project/group CI variable
+  # PIP_INDEX_URL to an accessible mirror.
+  stage: package
+  image:
+    name: qemu-tasman-build:26.04
+    pull_policy: if-not-present
+  tags:
+    - docker
+  dependencies:
+    - build-job
+  variables:
+    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+    PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    DEBIAN_FRONTEND: "noninteractive"
+  cache:
+    key: tasman-gui-pip-v1
+    paths:
+      - .cache/pip/
+  before_script:
+    - export PIP_CACHE_DIR="$CI_PROJECT_DIR/.cache/pip"
+    - mkdir -p "$PIP_CACHE_DIR"
+    - |
+      if command -v apt-get >/dev/null 2>&1 && \
+         ! ldconfig -p 2>/dev/null | grep -q 'libGL.so.1'; then
+        apt-get update -qq || true
+        apt-get install -y -qq --no-install-recommends \
+          libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 \
+          libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+          libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-sync1 \
+          libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1 libx11-xcb1 \
+          libfontconfig1 libdbus-1-3 || true
+      fi
+  script:
+    - chmod +x "$CI_PROJECT_DIR/build/qemu-system-riscv32"
+    - cd tools/tasman-gui
+    - ./pack-linux-x64.sh --bundle-qemu "$CI_PROJECT_DIR/build/qemu-system-riscv32"
+    - mkdir -p "$CI_PROJECT_DIR/artifacts"
+    - cp dist/tasman-gui "$CI_PROJECT_DIR/artifacts/tasman-gui-linux-x64"
+    - cd "$CI_PROJECT_DIR/artifacts"
+    - sha256sum tasman-gui-linux-x64 > tasman-gui-linux-x64.sha256
+    - ls -lh
+  artifacts:
+    name: "tasman-gui-linux-x64-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - artifacts/tasman-gui-linux-x64
+      - artifacts/tasman-gui-linux-x64.sha256
+    expire_in: 1 week
+
 deploy-job:      # This job runs in the deploy stage.
-  stage: deploy  # It only runs when *both* jobs in the test stage complete successfully.
+  stage: deploy  # It only runs when the test and package stages succeed.
   environment: production
   image:
     name: qemu-tasman-build:26.04

@@ -56,6 +56,16 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
     )
+    parser.add_argument(
+        "--check-qemu",
+        action="store_true",
+        help="print the detected qemu-system-riscv32 path and exit",
+    )
+    parser.add_argument(
+        "--check-bundled-qemu",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
     return parser
 
 
@@ -63,8 +73,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args, qt_args = parser.parse_known_args(argv)
 
-    # Import Qt only after argument parsing so --help/--version work on a
-    # host without a display or without the binding installed.
+    if args.check_bundled_qemu:
+        from .qemu import find_bundled_qemu
+
+        path = find_bundled_qemu()
+        if path:
+            print(path)
+            return 0
+        print(
+            "tasman-gui: no bundled qemu-system-riscv32 found",
+            file=sys.stderr,
+        )
+        return 1
+
+    if args.check_qemu:
+        from .qemu import find_default_qemu
+
+        path = find_default_qemu()
+        if path:
+            print(path)
+            return 0
+        print("tasman-gui: no qemu-system-riscv32 found", file=sys.stderr)
+        return 1
+
+    # Import Qt only after argument parsing so --help, --version and the
+    # --check-* diagnostics work on a host without a display or Qt binding.
     try:
         from .main_window import MainWindow
         from .qtcompat import QApplication

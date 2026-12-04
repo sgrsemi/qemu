@@ -242,6 +242,60 @@ class DiscoveryTests(unittest.TestCase):
                 found = find_default_qemu(env={})
             self.assertEqual(Path(found or ""), target.resolve())
 
+    def test_finds_bundled_qemu_first(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "bundle"
+            target = make_executable(
+                bundle / "qemu" / qemu.QEMU_BASENAME
+            )
+            with mock.patch.object(qemu.sys, "frozen", True, create=True), \
+                    mock.patch.object(
+                        qemu.sys, "_MEIPASS", str(bundle), create=True
+                    ), \
+                    mock.patch.object(
+                        qemu.sys, "executable", str(bundle / "tasman-gui")
+                    ):
+                found = find_default_qemu(env={})
+            self.assertEqual(Path(found or ""), target.resolve())
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable permissions only")
+    def test_bundled_qemu_gets_executable_bit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "bundle"
+            target = bundle / "qemu" / qemu.QEMU_BASENAME
+            target.parent.mkdir(parents=True)
+            target.write_text("#!/bin/sh\nexit 0\n")
+            target.chmod(0o644)
+            self.assertFalse(os.access(target, os.X_OK))
+            with mock.patch.object(qemu.sys, "frozen", True, create=True), \
+                    mock.patch.object(
+                        qemu.sys, "_MEIPASS", str(bundle), create=True
+                    ), \
+                    mock.patch.object(
+                        qemu.sys, "executable", str(bundle / "tasman-gui")
+                    ):
+                found = find_default_qemu(env={})
+            self.assertEqual(Path(found or ""), target.resolve())
+            self.assertTrue(os.access(target, os.X_OK))
+
+    def test_env_override_beats_bundled_qemu(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = root / "bundle"
+            make_executable(bundle / "qemu" / qemu.QEMU_BASENAME)
+            override = make_executable(root / "custom-qemu")
+            with mock.patch.object(qemu.sys, "frozen", True, create=True), \
+                    mock.patch.object(
+                        qemu.sys, "_MEIPASS", str(bundle), create=True
+                    ), \
+                    mock.patch.object(
+                        qemu.sys, "executable", str(bundle / "tasman-gui")
+                    ):
+                found = find_default_qemu(
+                    env={"TASMAN_QEMU": str(override)}
+                )
+            self.assertEqual(Path(found or ""), override.resolve())
+
     def test_path_lookup_when_no_build(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

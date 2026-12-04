@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import os
 import platform
+import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -50,6 +53,45 @@ class PackScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--onedir", result.stdout)
         self.assertNotIn("--onefile", result.stdout)
+
+    @staticmethod
+    def _make_qemu(directory: Path, *, valid: bool = True) -> Path:
+        path = directory / "qemu-system-riscv32"
+        if valid:
+            path.write_bytes(
+                b"\x7fELF\x02\x01\x01"
+                + bytes(9)
+                + struct.pack("<HH", 2, 62)  # ET_EXEC, EM_X86_64
+            )
+        else:
+            path.write_bytes(b"not an ELF")
+        path.chmod(0o755)
+        return path
+
+    def test_dry_run_with_bundled_qemu(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_qemu = self._make_qemu(Path(tmp))
+            result = self.run_script(
+                "--dry-run",
+                "--no-venv",
+                "--bundle-qemu",
+                str(fake_qemu),
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--add-binary", result.stdout)
+        self.assertIn(f"{fake_qemu}:qemu/qemu-system-riscv32", result.stdout)
+
+    def test_bundle_qemu_rejects_non_elf(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_qemu = self._make_qemu(Path(tmp), valid=False)
+            result = self.run_script(
+                "--dry-run",
+                "--no-venv",
+                "--bundle-qemu",
+                str(fake_qemu),
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Linux x86_64 ELF", result.stderr)
 
 
 if __name__ == "__main__":
