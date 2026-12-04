@@ -87,24 +87,27 @@ gui-test-job:    # Headless GUI core/protocol tests; needs the QEMU build.
     - TASMAN_QEMU="$CI_PROJECT_DIR/build/qemu-system-riscv32" python3 -m unittest discover -s tests -t . -v
 
 package-gui-job: # Bundle the GUI and the QEMU built above into one executable.
-  # This job must not use the network. Build and push
-  # tools/tasman-gui/Dockerfile.pack from an internet-connected host, then
-  # update the image name below if your registry prefix differs.
+  # The runner image is built from tests/docker/ubuntu2604-tasman.docker and
+  # already contains PySide6, PyInstaller and the Qt runtime libraries.
+  # This job installs no packages from the network. Pulling the image from
+  # the internal registry is expected; change the tag if your runner caches
+  # an older build of qemu-tasman-build:26.04.
   stage: package
   image:
-    name: qemu-tasman-gui-pack:26.04
-    pull_policy: if-not-present
+    name: qemu-tasman-build:26.04
+    pull_policy: always
   tags:
     - docker
   dependencies:
     - build-job
   variables:
     QT_QPA_PLATFORM: "offscreen"
+    TASMAN_PACK_PYTHON: "/opt/tasman-gui-pack/bin/python"
   script:
     - |
-      if ! python3 -c "import PyInstaller, PySide6"; then
-        echo "ERROR: qemu-tasman-gui-pack image lacks PyInstaller/PySide6"
-        echo "Build tools/tasman-gui/Dockerfile.pack on an internet-connected host."
+      if ! "$TASMAN_PACK_PYTHON" -c "import PyInstaller, PySide6"; then
+        echo "ERROR: qemu-tasman-build image lacks PyInstaller/PySide6"
+        echo "Rebuild tests/docker/ubuntu2604-tasman.docker and push the image."
         exit 1
       fi
     - chmod +x "$CI_PROJECT_DIR/build/qemu-system-riscv32"

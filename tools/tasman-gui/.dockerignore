@@ -1,8 +1,0 @@
-.venv-pack/
-build/
-dist/
-__pycache__/
-tests/
-wheelhouse/
-*.pyc
-*.whl

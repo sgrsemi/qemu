@@ -153,19 +153,34 @@ preinstalled PyInstaller and Qt binding.
 
 ### GitLab pipeline (offline runner)
 
-The GitLab runner does not need internet access.  Build the packaging image
-once on a connected host and push it to the registry used by the runner:
+The GitLab runner does not need internet access.  The single runner image
+is defined by
+[`tests/docker/ubuntu2604-tasman.docker`](../../tests/docker/ubuntu2604-tasman.docker);
+it installs PySide6, PyInstaller, Python's `venv`, `patchelf`, and the Qt
+runtime libraries in addition to the QEMU build toolchain.  The packaging
+tools live in `/opt/tasman-gui-pack`; `package-gui-job` points
+`TASMAN_PACK_PYTHON` at that interpreter so the QEMU build jobs keep using
+the system Python.
+
+After changing that file, rebuild and push the image once from a connected
+host:
 
 ```sh
-docker build -t qemu-tasman-gui-pack:26.04 tools/tasman-gui
-docker tag qemu-tasman-gui-pack:26.04 <registry>/qemu-tasman-gui-pack:26.04
-docker push <registry>/qemu-tasman-gui-pack:26.04
+docker build -t qemu-tasman-build:26.04 \
+    -f tests/docker/ubuntu2604-tasman.docker .
+
+docker tag qemu-tasman-build:26.04 \
+    <registry>/qemu-tasman-build:26.04
+
+docker push <registry>/qemu-tasman-build:26.04
 ```
 
-[Dockerfile.pack](Dockerfile.pack) installs PySide6, PyInstaller, Python's
-`venv`, and the Qt runtime libraries into the image.  Update the image name
-in `package-gui-job` if the registry prefix differs.  The image build needs
-network access; the pipeline job does not.
+Optional build arguments for an internal PyPI mirror:
+`--build-arg PIP_INDEX_URL=... --build-arg PIP_TRUSTED_HOST=...`.  The image
+build needs network access; the pipeline job does not.  `package-gui-job`
+uses `pull_policy: always` so runners pick up a rebuilt
+`qemu-tasman-build:26.04`; use a new tag and update the job if your registry
+does not allow moving tags.
 
 `package-gui-job` runs in the `package` stage after the build and test
 stages.  It downloads the `build/qemu-system-riscv32` artifact produced by
