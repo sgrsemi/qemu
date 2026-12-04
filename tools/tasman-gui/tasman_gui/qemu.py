@@ -201,7 +201,12 @@ class QemuConfig:
 
 def _repo_root() -> Path:
     # <qemu>/tools/tasman-gui/tasman_gui/qemu.py
-    return Path(__file__).resolve().parents[3]
+    path = Path(__file__).resolve()
+    try:
+        return path.parents[3]
+    except IndexError:
+        # Frozen applications may live at a shallow path.
+        return path.parent
 
 
 def resolve_qemu_executable(value: str) -> str | None:
@@ -279,9 +284,10 @@ def find_default_qemu(
     """Find the most suitable qemu-system-riscv32 for this checkout.
 
     ``TASMAN_QEMU`` takes precedence, then the usual in-tree build
-    directories, then the host ``PATH``.  Executables whose object format
-    does not match the host are skipped when possible; ``TASMAN_QEMU`` is
-    always honoured exactly as given.
+    directories near this checkout and near a packaged executable, then the
+    host ``PATH``.  Executables whose object format does not match the host
+    are skipped when possible; ``TASMAN_QEMU`` is always honoured exactly as
+    given.
     """
 
     env = os.environ if env is None else env
@@ -292,18 +298,36 @@ def find_default_qemu(
             return resolved
 
     root = Path(repo_root) if repo_root is not None else _repo_root()
+    if repo_root is not None:
+        roots = [root]
+    else:
+        roots = []
+        executable_dir = Path(sys.executable).resolve().parent
+        ancestor = executable_dir
+        for _ in range(6):
+            resolved = ancestor.resolve()
+            if resolved not in roots:
+                roots.append(resolved)
+            if ancestor.parent == ancestor:
+                break
+            ancestor = ancestor.parent
+        for candidate_root in (root, Path.cwd()):
+            resolved = candidate_root.resolve()
+            if resolved not in roots:
+                roots.append(resolved)
     names = [QEMU_BASENAME]
     if os.name == "nt":
         names.append(QEMU_BASENAME + ".exe")
-    for subdir in _build_dir_candidates():
-        for name in names:
-            candidate = root / subdir / name
-            if (
-                candidate.is_file()
-                and (os.name == "nt" or os.access(candidate, os.X_OK))
-                and _host_binary_compatible(candidate)
-            ):
-                return str(candidate.resolve())
+    for search_root in roots:
+        for subdir in _build_dir_candidates():
+            for name in names:
+                candidate = search_root / subdir / name
+                if (
+                    candidate.is_file()
+                    and (os.name == "nt" or os.access(candidate, os.X_OK))
+                    and _host_binary_compatible(candidate)
+                ):
+                    return str(candidate.resolve())
 
     for name in names:
         found = shutil.which(name)

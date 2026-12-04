@@ -90,6 +90,39 @@ Other options: `--machine`, `--semihosting`, `--adc-mode
 off|internal|external`, `--adc-endpoint`, `--extra-args`, `--icount`.
 Unknown options are passed to Qt (for example `-platform offscreen`).
 
+## Packaging into a Linux x86_64 executable
+
+`pack-linux-x64.sh` builds a standalone executable with PyInstaller.  The
+build is host-native; the script currently refuses to run on any platform
+other than Linux x86_64.
+
+```sh
+./pack-linux-x64.sh
+```
+
+By default it creates `.venv-pack/`, installs `requirements-build.txt`
+(PyInstaller plus a Qt binding) if needed, and writes
+`dist/tasman-gui` as one self-extracting executable.  `--onedir` writes
+`dist/tasman-gui/` instead.  Other options: `--no-venv` to use the current
+Python environment, `--dry-run` to print the PyInstaller command,
+`--recreate-venv` to rebuild the virtualenv, and `--no-smoke` to skip the
+final `--help` check.  The script accepts `TASMAN_PACK_PYTHON`,
+`TASMAN_PACK_VENV`, `TASMAN_PACK_DIST`, and `TASMAN_PACK_WORK` overrides.
+
+The executable bundles the GUI, the selected Qt 6 binding and Qt.  It does
+**not** bundle `qemu-system-riscv32`; put the QEMU build on `PATH`, select it
+with **Detect**, or set `TASMAN_QEMU`.  When the executable is inside e.g.
+`qemu/dist/`, the GUI also searches `build-linux/` and `build/` near it.
+The bundle is host-native and still needs the target's X11/Wayland and system
+libraries; test it on the target distribution.
+A one-file build is large (often hundreds of MB) and extracts to a
+temporary directory at startup; use `--onedir` when startup time matters.
+
+Creating a fresh virtualenv requires network access and Python's `venv`
+module.  On Debian/Ubuntu install `python3-venv` first, or use `--no-venv`
+with a preinstalled PyInstaller and Qt binding.  For an offline host,
+provision `.venv-pack` ahead of time.
+
 ## Typical session
 
 1. Start the GUI.  It detects `build-linux/qemu-system-riscv32`.

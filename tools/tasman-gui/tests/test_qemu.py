@@ -206,6 +206,42 @@ class DiscoveryTests(unittest.TestCase):
             found = find_default_qemu(repo_root=root, env={})
             self.assertEqual(Path(found or ""), good.resolve())
 
+    def test_finds_qemu_near_packaged_executable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe_dir = root / "dist"
+            exe_dir.mkdir()
+            fake_exe = exe_dir / "tasman-gui"
+            fake_exe.write_text("")
+            target = make_executable(root / "build-linux" / "qemu-system-riscv32")
+            with mock.patch.object(qemu.sys, "executable", str(fake_exe)), \
+                    mock.patch.object(
+                        qemu, "_repo_root", return_value=root / "missing"
+                    ), \
+                    mock.patch.object(
+                        qemu.Path, "cwd", return_value=root / "cwd"
+                    ):
+                found = find_default_qemu(env={})
+            self.assertEqual(Path(found or ""), target.resolve())
+
+    def test_finds_qemu_up_from_nested_packaged_executable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe_dir = root / "tools" / "tasman-gui" / "dist" / "tasman-gui"
+            exe_dir.mkdir(parents=True)
+            fake_exe = exe_dir / "tasman-gui"
+            fake_exe.write_text("")
+            target = make_executable(root / "build-linux" / "qemu-system-riscv32")
+            with mock.patch.object(qemu.sys, "executable", str(fake_exe)), \
+                    mock.patch.object(
+                        qemu, "_repo_root", return_value=root / "missing"
+                    ), \
+                    mock.patch.object(
+                        qemu.Path, "cwd", return_value=root / "cwd"
+                    ):
+                found = find_default_qemu(env={})
+            self.assertEqual(Path(found or ""), target.resolve())
+
     def test_path_lookup_when_no_build(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

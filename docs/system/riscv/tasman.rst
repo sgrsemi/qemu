@@ -162,7 +162,8 @@ can enable RISC-V semihosting, and displays UART0 output continuously. It
 also embeds the ADC1 external-stimulus server described above and can serve
 sine, square, sawtooth, triangle or DC waveforms, with deterministic noise,
 over a loopback TCP socket. See ``tools/tasman-gui/README.md`` for
-installation and usage.
+installation and usage. A Linux x86_64 executable can be built with
+``tools/tasman-gui/pack-linux-x64.sh``.
 
 The frontend is a host-side development tool and is not required to build or
 run the emulator. It uses PySide6 (or PyQt6) and does not modify QEMU's

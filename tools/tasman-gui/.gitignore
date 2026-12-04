@@ -1,0 +1,5 @@
+.venv-pack/
+build/
+dist/
+__pycache__/
+*.pyc
