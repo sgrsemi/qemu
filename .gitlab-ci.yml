@@ -120,7 +120,7 @@ package-gui-job: # Bundle the GUI and the QEMU built above into one executable.
   stage: package
   image:
     name: qemu-tasman-build:26.04
-    pull_policy: always
+    pull_policy: if-not-present
   tags:
     - docker
   dependencies:
@@ -154,7 +154,7 @@ package-windows-job: # Build the portable Windows GUI exe on Linux.
   stage: package
   image:
     name: qemu-tasman-win-builder:42
-    pull_policy: always
+    pull_policy: if-not-present
   tags:
     - docker
   dependencies:
