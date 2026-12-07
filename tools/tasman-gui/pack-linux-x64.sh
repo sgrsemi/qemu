@@ -254,7 +254,7 @@ else
     PYI_ARGS+=(--onefile)
 fi
 if [[ -n "$BUNDLE_QEMU" ]]; then
-    PYI_ARGS+=(--add-binary "$BUNDLE_QEMU:qemu/qemu-system-riscv32")
+    PYI_ARGS+=(--add-binary "$BUNDLE_QEMU:qemu")
 fi
 PYI_ARGS+=("${BINDING_ARGS[@]}")
 PYI_ARGS+=("$ENTRY")

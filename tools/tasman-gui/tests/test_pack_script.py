@@ -79,7 +79,7 @@ class PackScriptTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--add-binary", result.stdout)
-        self.assertIn(f"{fake_qemu}:qemu/qemu-system-riscv32", result.stdout)
+        self.assertIn(f"{fake_qemu}:qemu", result.stdout)
 
     def test_bundle_qemu_rejects_non_elf(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

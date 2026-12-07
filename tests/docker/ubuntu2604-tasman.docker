@@ -26,6 +26,7 @@ RUN apt-get update && \
         libfdt-dev \
         libglib2.0-dev \
         libpixman-1-dev \
+        libpython3.14 \
         libgl1 \
         libegl1 \
         libxkbcommon0 \
@@ -56,7 +57,7 @@ RUN apt-get update && \
 
 RUN python3 -m venv /opt/tasman-gui-pack \
     && /opt/tasman-gui-pack/bin/pip install --no-cache-dir \
-        "PySide6>=6.5" "pyinstaller>=6.10,<7"
+        "PySide6-Essentials>=6.5" "pyinstaller>=6.10,<7"
 
 # The packaging job sets TASMAN_PACK_PYTHON to this interpreter.  Keeping the
 # venv off the global PATH preserves the QEMU build job's system Python.

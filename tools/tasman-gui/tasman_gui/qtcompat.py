@@ -61,8 +61,10 @@ except ImportError:  # pragma: no cover - fallback path
         ) from exc
 
 QT_VERSION = QtCore.qVersion()
+QApplication = QtWidgets.QApplication
 
 __all__ = [
+    "QApplication",
     "QSettings",
     "QSize",
     "QT_API",
