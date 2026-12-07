@@ -36,7 +36,7 @@ build-job:       # This job runs in the build stage, which runs first.
       --output subprojects.tar.xz'
     - tar -xf subprojects.tar.xz -C ..
     - ../configure --target-list=riscv32-softmmu
-      --disable-docs --disable-werror --disable-download --enable-fdt=internal
+      --disable-docs --disable-werror --disable-download --enable-fdt=system
     - ninja qemu-system-riscv32 tests/qtest/tasman-test tests/qtest/boot-serial-test
     - export QTEST_QEMU_BINARY="$PWD/qemu-system-riscv32"
     - ./tests/qtest/tasman-test
