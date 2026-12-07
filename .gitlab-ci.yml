@@ -53,7 +53,7 @@ build-windows-job: # Cross-build Windows QEMU on Linux in the Windows builder.
   stage: build
   image:
     name: qemu-tasman-win-builder:42
-    pull_policy: always
+    pull_policy: if-not-present
   tags:
     - docker
   timeout: 2h
