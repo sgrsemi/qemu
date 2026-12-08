@@ -33,9 +33,6 @@
 #include "migration/vmstate.h"
 #include "sysemu/runstate.h"
 
-#include <netdb.h>
-#include <sys/socket.h>
-
 #define RFPLL_MMIO_SIZE       0x1000
 #define RFPLL_REG_BYTES       0x80
 #define RFPLL_REG_WORDS       (RFPLL_REG_BYTES / 4)
