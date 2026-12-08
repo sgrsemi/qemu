@@ -23,6 +23,7 @@
 #include "hw/misc/unimp.h"
 #include "hw/riscv/boot.h"
 #include "hw/riscv/riscv_hart.h"
+#include "hw/riscv/tasman_rfpll.h"
 #include "migration/vmstate.h"
 #include "migration/blocker.h"
 #include "target/riscv/cpu.h"
@@ -53,6 +54,7 @@
 #define TASMAN_SYSC_BASE    0x40000000
 #define TASMAN_ADC1_BASE    0x43000000
 #define TASMAN_ADC2_BASE    0x43001000
+#define TASMAN_RFPLL_BASE   0x40005000
 #define TASMAN_MCFG_INFO_ECLIC (1 << 2)
 
 /* Byte offsets in the SYSC MMIO region, matching the RTL register definitions. */
@@ -1040,7 +1042,7 @@ static void tasman_machine_init(MachineState *machine)
 {
     TasmanMachineState *s = TASMAN_MACHINE(machine);
     MemoryRegion *memory = get_system_memory();
-    DeviceState *eclic, *uart, *sysc, *adc;
+    DeviceState *eclic, *uart, *sysc, *adc, *rfpll;
     uint64_t entry;
     ssize_t loaded;
     const char *image = machine->kernel_filename;
@@ -1051,7 +1053,6 @@ static void tasman_machine_init(MachineState *machine)
         { "tasman.fmc",   0x40001000 },
         { "tasman.spi",   0x40003000 },
         { "tasman.wdt",   0x40004000 },
-        { "tasman.rfpll", 0x40005000 },
         { "tasman.uartx0", 0x4000e000 },
         { "tasman.gpio",  0x43002000 },
     };
@@ -1114,6 +1115,9 @@ static void tasman_machine_init(MachineState *machine)
     adc = qdev_new(TYPE_TASMAN_ADC);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(adc), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(adc), 0, TASMAN_ADC2_BASE);
+    rfpll = qdev_new(TYPE_TASMAN_RFPLL);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(rfpll), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(rfpll), 0, TASMAN_RFPLL_BASE);
     for (size_t i = 0; i < ARRAY_SIZE(stubs); i++) {
         create_unimplemented_device(stubs[i].name, stubs[i].base, 0x1000);
     }

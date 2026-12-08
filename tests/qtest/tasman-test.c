@@ -18,6 +18,7 @@
 #define SYSC 0x40000000
 #define ADC1 0x43000000
 #define ADC2 0x43001000
+#define RFPLL 0x40005000
 #define ECLIC_IP19 (0x18021000 + 19 * 4)
 #define ECLIC_IP24 (0x18021000 + 24 * 4)
 
@@ -556,7 +557,7 @@ static gpointer adc_stimulus_server(gpointer opaque)
     return NULL;
 }
 
-static int adc_tcp_socket(uint16_t *port)
+static int tcp_loopback_socket(uint16_t *port)
 {
     struct sockaddr_in addr = {
         .sin_family = AF_INET,
@@ -585,7 +586,7 @@ static void test_adc_stimulus_dma(bool tcp)
     if (tcp) {
         uint16_t port;
 
-        server.listener = adc_tcp_socket(&port);
+        server.listener = tcp_loopback_socket(&port);
         g_assert_cmpint(listen(server.listener, 1), ==, 0);
         path = g_strdup_printf("tcp:127.0.0.1:%u", port);
     } else {
@@ -739,7 +740,7 @@ static void test_adc_stimulus_tcp(void)
 static void test_adc_stimulus_tcp_unavailable(void)
 {
     uint16_t port;
-    int fd = adc_tcp_socket(&port);
+    int fd = tcp_loopback_socket(&port);
     g_autofree char *args = g_strdup_printf(
         "-machine tasman_emu -serial null "
         "-global tasman-adc.stimulus=tcp:127.0.0.1:%u", port);
@@ -755,6 +756,185 @@ static void test_adc_stimulus_tcp_unavailable(void)
     g_assert_cmphex(qtest_readl(qts, ADC1 + 8), ==, 0);
     qtest_quit(qts);
     close(fd);
+}
+
+#define RFPLL_MAX_CAPTURE 128
+
+typedef struct RFPLLCapture {
+    int listener;
+    gint stop;
+    gint error;
+    unsigned int count;
+    uint64_t time[RFPLL_MAX_CAPTURE];
+    int64_t divider[RFPLL_MAX_CAPTURE];
+} RFPLLCapture;
+
+static gpointer rfpll_model_server(gpointer opaque)
+{
+    RFPLLCapture *cap = opaque;
+    uint32_t expected_seq = 0;
+
+    while (!g_atomic_int_get(&cap->stop)) {
+        GPollFD pfd = { .fd = cap->listener, .events = G_IO_IN };
+        int fd;
+
+        if (g_poll(&pfd, 1, 100) <= 0) {
+            continue;
+        }
+        fd = qemu_accept(cap->listener, NULL, NULL);
+        if (fd < 0) {
+            continue;
+        }
+        while (!g_atomic_int_get(&cap->stop)) {
+            uint8_t header[16];
+            uint8_t body[64 * 16];
+            uint8_t ack[16];
+            uint32_t count, sequence;
+
+            pfd.fd = fd;
+            pfd.events = G_IO_IN;
+            if (g_poll(&pfd, 1, 100) <= 0) {
+                continue;
+            }
+            if (!adc_recv_all(fd, header, sizeof(header))) {
+                break;
+            }
+            if (memcmp(header, "TRFP", 4) ||
+                ldl_le_p(header + 4) != 1) {
+                g_atomic_int_set(&cap->error, 1);
+                break;
+            }
+            count = ldl_le_p(header + 8);
+            sequence = ldl_le_p(header + 12);
+            if (!count || count > 64 || sequence != expected_seq ||
+                !adc_recv_all(fd, body, count * 16)) {
+                g_atomic_int_set(&cap->error, 1);
+                break;
+            }
+            for (unsigned int i = 0; i < count; i++) {
+                if (cap->count == RFPLL_MAX_CAPTURE) {
+                    g_atomic_int_set(&cap->error, 1);
+                    break;
+                }
+                cap->time[cap->count] = ldq_le_p(body + i * 16);
+                cap->divider[cap->count] =
+                    (int64_t)ldq_le_p(body + i * 16 + 8);
+                cap->count++;
+            }
+            expected_seq++;
+            memcpy(ack, "TRFA", 4);
+            stl_le_p(ack + 4, 1);
+            stl_le_p(ack + 8, count);
+            stl_le_p(ack + 12, sequence);
+            if (qemu_send_full(fd, ack, sizeof(ack)) != sizeof(ack)) {
+                g_atomic_int_set(&cap->error, 1);
+                break;
+            }
+        }
+        close(fd);
+    }
+    return NULL;
+}
+
+static void test_rfpll_registers(void)
+{
+    QTestState *qts = qtest_init("-machine tasman_emu -serial null");
+
+    for (unsigned int offset = 0x04; offset <= 0x38; offset += 4) {
+        g_assert_cmphex(qtest_readl(qts, RFPLL + offset), ==, 0);
+    }
+    g_assert_cmphex(qtest_readl(qts, RFPLL), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, RFPLL + 0x70), ==, 0);
+
+    qtest_writel(qts, RFPLL + 0x0c, 0xffffffff);
+    qtest_writel(qts, RFPLL + 0x08, 0xffffffff);
+    qtest_writel(qts, RFPLL + 0x20, 0xffffffff);
+    qtest_writel(qts, RFPLL + 0x24, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, RFPLL + 0x0c), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, RFPLL + 0x08), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, RFPLL + 0x20), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, RFPLL + 0x24), ==, 0xffffffff);
+
+    /* RAMP_STATUS[4:0] is read-only and reads as zero. */
+    qtest_writel(qts, RFPLL + 0x10, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, RFPLL + 0x10), ==, 0xffff07ff);
+
+    /* Reserved offsets ignore writes. */
+    qtest_writel(qts, RFPLL, 0xffffffff);
+    qtest_writel(qts, RFPLL + 0x1c, 0xffffffff);
+    qtest_writel(qts, RFPLL + 0x3c, 0xffffffff);
+    qtest_writel(qts, RFPLL + 0x70, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, RFPLL), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, RFPLL + 0x1c), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, RFPLL + 0x3c), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, RFPLL + 0x70), ==, 0);
+
+    /* Enabling the PLL without a model must not create a timer stall. */
+    qtest_writel(qts, RFPLL + 0x04, 0x000c0880);
+    qtest_clock_step(qts, 10000);
+    g_assert_cmphex(qtest_readl(qts, RFPLL + 0x04), ==, 0x000c0880);
+
+    qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
+    g_assert_cmphex(qtest_readl(qts, RFPLL + 0x04), ==, 0);
+    qtest_quit(qts);
+}
+
+static void test_rfpll_stream(void)
+{
+    RFPLLCapture cap = { 0 };
+    const int64_t base_q25 = ((int64_t)600 << 25) + 0x100000;
+    const int64_t deviation = 327680; /* 100 MHz / 256 steps / 40 MHz */
+    g_autofree char *args = NULL;
+    GThread *thread;
+    QTestState *qts;
+    uint16_t port;
+
+    cap.listener = tcp_loopback_socket(&port);
+    g_assert_cmpint(listen(cap.listener, 1), ==, 0);
+    thread = g_thread_new("rfpll-model", rfpll_model_server, &cap);
+    args = g_strdup_printf("-machine tasman_emu -serial null "
+                           "-global tasman-rfpll.model=tcp:127.0.0.1:%u "
+                           "-global tasman-rfpll.batch-size=16", port);
+    qts = qtest_init(args);
+    {
+        QDict *error = qtest_qmp_assert_failure_ref(
+            qts, "{'execute':'migrate',"
+                 "'arguments':{'uri':'tcp:127.0.0.1:1'}}");
+
+        g_assert_nonnull(strstr(qdict_get_str(error, "desc"),
+                                "external frequency model cannot be migrated"));
+        qobject_unref(error);
+    }
+
+    /* 24.03125 GHz: INT_VALUE=600, FRAC_VALUE=1/32, sawtooth of 16 steps. */
+    qtest_writel(qts, RFPLL + 0x0c, 600);
+    qtest_writel(qts, RFPLL + 0x08, 0x100000);
+    qtest_writel(qts, RFPLL + 0x20, deviation);
+    qtest_writel(qts, RFPLL + 0x24, 16);
+    qtest_writel(qts, RFPLL + 0x10, 0); /* RAMP_MODE=sawtooth */
+    qtest_writel(qts, RFPLL + 0x04, 0x000c0880);
+    g_assert_cmphex(qtest_readl(qts, RFPLL + 0x04), ==, 0x000c0880);
+    g_assert_cmphex(qtest_readl(qts, RFPLL + 0x08), ==, 0x100000);
+
+    /* Three 16-sample batches: 48 samples spanning 25 ns to 1200 ns. */
+    qtest_clock_step(qts, 413);
+    qtest_clock_step(qts, 400);
+    qtest_clock_step(qts, 400);
+
+    qtest_writel(qts, RFPLL + 0x04, 0);
+    qtest_clock_step(qts, 1000);
+    g_atomic_int_set(&cap.stop, 1);
+    g_thread_join(thread);
+    close(cap.listener);
+
+    g_assert_cmpint(g_atomic_int_get(&cap.error), ==, 0);
+    g_assert_cmpuint(cap.count, >=, 48);
+    for (unsigned int i = 0; i < 48; i++) {
+        g_assert_cmpuint(cap.time[i], ==, cap.time[0] + (uint64_t)i * 25);
+        g_assert_cmpint(cap.divider[i], ==,
+                        base_q25 + (int64_t)(i % 16) * deviation);
+    }
+    qtest_quit(qts);
 }
 
 static void test_cpu_extensions(void)
@@ -806,6 +986,8 @@ int main(int argc, char **argv)
     qtest_add_func("/tasman/adc-stimulus-tcp", test_adc_stimulus_tcp);
     qtest_add_func("/tasman/adc-stimulus-tcp-unavailable",
                    test_adc_stimulus_tcp_unavailable);
+    qtest_add_func("/tasman/rfpll-registers", test_rfpll_registers);
+    qtest_add_func("/tasman/rfpll-stream", test_rfpll_stream);
     qtest_add_func("/tasman/cpu-extensions", test_cpu_extensions);
     qtest_add_func("/tasman/rae-scalar", test_rae_scalar);
     qtest_add_func("/tasman/rae-fft", test_rae_fft);

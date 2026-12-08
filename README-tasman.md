@@ -227,6 +227,25 @@ cross-compiling QEMU with MinGW in the separate Fedora Windows builder image;
 the GUI is packaged there as a portable Python/PySide6 7-Zip self-extracting
 executable by `build-windows-cross.sh` and `make-windows-portable.sh`.
 
+## RFPLL model
+
+The RFPLL at `0x40005000` implements the register map and fractional
+divider/sawtooth model described in
+[the RFPLL documentation](docs/system/riscv/tasman-rfpll.rst).  Its
+external-model stream is exercised by the `rfpll-stream` qtest, which
+plays the role of the Python consumer and checks the exact 25 ns sample
+spacing and divider sequence:
+
+```sh
+export QTEST_QEMU_BINARY="$BUILD/qemu-system-riscv32"
+"$BUILD/tests/qtest/tasman-test" -p /riscv32/tasman/rfpll-registers
+"$BUILD/tests/qtest/tasman-test" -p /riscv32/tasman/rfpll-stream
+```
+
+For an interactive capture, start
+[`scripts/tasman-rfpll-model.py`](scripts/tasman-rfpll-model.py) first and
+point QEMU at it with `-global tasman-rfpll.model=tcp:127.0.0.1:5555`.
+
 ## Extending NICE instructions
 
 The Tasman CPU currently implements scalar RAE arithmetic, scalar

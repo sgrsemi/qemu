@@ -31,7 +31,7 @@ This is not cycle-accurate, and clock switching does not change this rate.
 
 UART transmission is immediate, with an always-empty transmit FIFO.
 Its receive path and detailed timing are not implemented. The flash
-controller, SPI, watchdog, RFPLL, secondary UART and GPIO are
+controller, SPI, watchdog, secondary UART and GPIO are
 unimplemented MMIO stubs; accesses can be logged with ``-d unimp``.
 ADC1 at 0x43000000 and ADC2 at 0x43001000 provide 32-bit register
 interfaces for control, channel DMA configuration, status and analog
@@ -131,6 +131,12 @@ samples, an error is reported and sampling stops until the control
 configuration is changed. The DMA and interrupt timing are not
 cycle-exact; RAE arbitration and asynchronous FFT timing are not modeled.
 The ADC EOC status remains zero.
+
+The RFPLL at 0x40005000 implements the register map, fractional divider
+and sawtooth ramp generator described in :doc:`tasman-rfpll`.  While the
+PLL is enabled it can stream one divider value per 40 MHz reference cycle
+to an external frequency model over a Unix or TCP socket.  Without a
+model endpoint the registers remain usable but no sample timer runs.
 
 The standard ISA extensions from the Tasman SDK are enabled. The Tasman
 RAE model implements scalar add, subtract, multiply, divide, integer/float
