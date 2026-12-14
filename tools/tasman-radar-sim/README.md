@@ -310,6 +310,29 @@ scene the strongest detections are about 10.0 m and +30 m/s (the car) and
 `c / (2 * B_eff)` and `lambda/2 / T_frame`; the beat frequency is corrected
 for its Doppler component before converting to range.
 
+## Embedded SDK demo
+
+An end-to-end guest-side pipeline lives in the sibling SDK checkout at
+`sdk/application/systests/rad-qemu-sim`.  The RV32 application programs the
+RFPLL waveform, captures 64 chirps through ADC1 DMA, runs a 2D RAE FFT,
+CA-CFAR, DBSCAN clustering and an EKF tracker, then prints detections and
+tracks over UART.  It starts ADC first, uses `mcycle` to align the RFPLL
+enable with the ADC sample-0 boundary, and polls the DMA status so the
+capture is self-contained.  The accompanying `run_qemu_sim.py` starts this
+simulator, boots QEMU and verifies the results against a known scene:
+
+```sh
+export PATH=/home/dhuang/opt/nuclei/gcc/bin:$PATH
+cd sdk/application/systests/rad-qemu-sim
+make
+./run_qemu_sim.py                       # uses embedded_scene.json
+```
+
+The runner requires QEMU to be started with `-icount`; without it the
+host-time virtual clock can outrun the guest while the socket model is
+being serviced, starving the CPU.  The embedded README documents the
+pipeline, memory map and verification criteria.
+
 ## Extending the model
 
 * **Another RF backend**: implement the small RF source interface used by
