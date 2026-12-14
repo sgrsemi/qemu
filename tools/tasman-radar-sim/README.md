@@ -317,8 +317,11 @@ An end-to-end guest-side pipeline lives in the sibling SDK checkout at
 RFPLL waveform, captures 64 chirps through ADC1 DMA, and uses the RAE FFT,
 vector and 4x4 matrix operations for its 2D FFT, CA-CFAR, DBSCAN clustering
 and EKF tracker before printing detections and tracks over UART.  It starts ADC first, uses `mcycle` to align the RFPLL
-enable with the ADC sample-0 boundary, and polls the DMA status so the
-capture is self-contained.  The accompanying `run_qemu_sim.py` starts this
+enable with the ADC sample-0 boundary, and lets the ADC hardware clock a
+frame of chirps.  Each DMA chirp-complete interrupt runs the range FFT on
+the just-filled four-bank VRAM buffer; the next chirp is written into the
+free bank while the RAE FFT uses the other three, avoiding DMA/RAE bank
+conflicts.  The accompanying `run_qemu_sim.py` starts this
 simulator, boots QEMU and verifies the results against a known scene:
 
 ```sh
