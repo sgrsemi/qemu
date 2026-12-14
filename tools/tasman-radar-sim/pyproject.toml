@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tasman-radar-sim"
+version = "0.1.0"
+description = "External FMCW radar ambience simulator for the Tasman QEMU RFPLL and ADC sockets"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-2.0-or-later" }
+authors = [{ name = "Tasman emulator contributors" }]
+dependencies = ["PySide6>=6.5"]
+
+[project.optional-dependencies]
+pyqt = ["PyQt6>=6.5"]
+
+[project.scripts]
+tasman-radar-sim = "tasman_radar_sim.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["tasman_radar_sim*"]

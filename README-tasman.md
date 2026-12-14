@@ -246,6 +246,38 @@ For an interactive capture, start
 [`scripts/tasman-rfpll-model.py`](scripts/tasman-rfpll-model.py) first and
 point QEMU at it with `-global tasman-rfpll.model=tcp:127.0.0.1:5555`.
 
+## FMCW radar ambience simulator
+
+[`tools/tasman-radar-sim`](tools/tasman-radar-sim/README.md) is an external
+Python model of the RF environment around the SoC for FMCW radar detection.
+It serves both existing socket interfaces: the RFPLL divisor stream is
+integrated into a phase-continuous LO, and the ADC1 stimulus socket receives
+mixed IF voltages for moving targets, static clutter and receiver noise on
+the QEMU virtual clock.  The model keeps the antenna setup extensible
+(1T1R by default) and starts with the RFPLL documentation example (24 GHz,
+100 MHz sweep over 256 cycles).  The GUI also has an offline
+range/Doppler demonstration; the signal path itself has no third-party
+dependencies.  Start it with:
+
+```sh
+cd tools/tasman-radar-sim
+python3 -m pip install PySide6            # GUI only
+./tasman-radar-sim.py                      # GUI
+./tasman-radar-sim.py --simulate           # offline detection demo
+./tasman-radar-sim.py --headless           # serve TRFP and TADC
+```
+
+The headless server prints the exact `-global tasman-rfpll.model=...`,
+`-global tasman-rfpll.batch-size=...` and `-global tasman-adc.stimulus=...`
+flags to pass to QEMU.  Use `-icount shift=5,align=off,sleep=off` for
+repeatable virtual timestamps.  The ADC protocol prefetches up to 64 future
+samples, so the simulator predicts the programmed divider sawtooth across
+that interval and resynchronises when the authoritative RFPLL batches
+arrive; the README explains the timing contract and limitations.  Run the
+headless tests with `python3 -m unittest discover -s tools/tasman-radar-sim/tests`
+from the QEMU checkout (the optional integration test uses an existing
+`qemu-system-riscv32` build).
+
 ## Extending NICE instructions
 
 The Tasman CPU currently implements scalar RAE arithmetic, scalar

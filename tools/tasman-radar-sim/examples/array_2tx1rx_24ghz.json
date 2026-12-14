@@ -1,0 +1,116 @@
+{
+  "format": "tasman-radar-sim",
+  "version": 1,
+  "waveform": {
+    "f_ref_hz": 40000000.0,
+    "int_value": 600,
+    "frac_value": 0,
+    "deviation_word": 327680,
+    "step_word": 256,
+    "ramp_on": true,
+    "use_plan_for_prediction": true,
+    "pll_batch_size": 256
+  },
+  "receiver": {
+    "tx_power_dbm": 10.0,
+    "chain_gain_db": 70.0,
+    "system_loss_db": 0.0,
+    "noise_figure_db": 10.0,
+    "noise_bandwidth_hz": 5000000.0,
+    "noise_enabled": true,
+    "noise_temperature_k": 290.0,
+    "seed": 1234,
+    "vref_uv": 1200000.0,
+    "bias_uv": null,
+    "impedance_ohm": 50.0
+  },
+  "antennas": {
+    "tx": [
+      {
+        "name": "TX0",
+        "position_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gain_dbi": 6.0,
+        "phase_deg": 0.0,
+        "enabled": true
+      },
+      {
+        "name": "TX1",
+        "position_m": [
+          0.006,
+          0.0,
+          0.0
+        ],
+        "gain_dbi": 6.0,
+        "phase_deg": 0.0,
+        "enabled": true
+      }
+    ],
+    "rx": [
+      {
+        "name": "RX0",
+        "position_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gain_dbi": 6.0,
+        "phase_deg": 0.0,
+        "enabled": true
+      }
+    ]
+  },
+  "scatterers": [
+    {
+      "name": "Car",
+      "position_m": [
+        10.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        30.0,
+        0.0,
+        0.0
+      ],
+      "acceleration_mps2": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rcs_m2": 10.0,
+      "phase_deg": 0.0,
+      "kind": "target",
+      "enabled": true
+    },
+    {
+      "name": "Wall",
+      "position_m": [
+        25.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "acceleration_mps2": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rcs_m2": 20.0,
+      "phase_deg": 0.0,
+      "kind": "clutter",
+      "enabled": true
+    }
+  ],
+  "channel": {
+    "tx": 1,
+    "rx": 0
+  }
+}
