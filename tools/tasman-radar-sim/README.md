@@ -314,9 +314,9 @@ for its Doppler component before converting to range.
 
 An end-to-end guest-side pipeline lives in the sibling SDK checkout at
 `sdk/application/systests/rad-qemu-sim`.  The RV32 application programs the
-RFPLL waveform, captures 64 chirps through ADC1 DMA, runs a 2D RAE FFT,
-CA-CFAR, DBSCAN clustering and an EKF tracker, then prints detections and
-tracks over UART.  It starts ADC first, uses `mcycle` to align the RFPLL
+RFPLL waveform, captures 64 chirps through ADC1 DMA, and uses the RAE FFT,
+vector and 4x4 matrix operations for its 2D FFT, CA-CFAR, DBSCAN clustering
+and EKF tracker before printing detections and tracks over UART.  It starts ADC first, uses `mcycle` to align the RFPLL
 enable with the ADC sample-0 boundary, and polls the DMA status so the
 capture is self-contained.  The accompanying `run_qemu_sim.py` starts this
 simulator, boots QEMU and verifies the results against a known scene:
