@@ -26,6 +26,9 @@
 #define RV_LUI(rd, imm) ((imm) | ((rd) << 7) | 0x37)
 #define RV_ADDI(rd, rs1, imm) \
     (((imm) << 20) | ((rs1) << 15) | ((rd) << 7) | 0x13)
+#define RV_ANDI(rd, rs1, imm) \
+    ((((imm) & 0xfff) << 20) | ((rs1) << 15) | (7 << 12) | \
+     ((rd) << 7) | 0x13)
 #define RV_SW(rs2, rs1, off) \
     ((((off) & 0xfe0) << 20) | ((rs2) << 20) | ((rs1) << 15) | \
      (2 << 12) | (((off) & 0x1f) << 7) | 0x23)
@@ -39,6 +42,10 @@
 #define RV_BNE(rs1, rs2, off) \
     ((((off) & 0x1000) << 19) | (((off) & 0x7e0) << 20) | \
      ((rs2) << 20) | ((rs1) << 15) | (1 << 12) | \
+     (((off) & 0x1e) << 7) | (((off) & 0x800) >> 4) | 0x63)
+#define RV_BEQ(rs1, rs2, off) \
+    ((((off) & 0x1000) << 19) | (((off) & 0x7e0) << 20) | \
+     ((rs2) << 20) | ((rs1) << 15) | (0 << 12) | \
      (((off) & 0x1e) << 7) | (((off) & 0x800) >> 4) | 0x63)
 
 static void test_mcycle_frequency(void)
@@ -222,6 +229,11 @@ static void test_rae_fft(void)
         RV_LUI(10, 0x23020000), RV_ADDI(10, 10, 0x200),
         RV_LUI(11, 0x20000),
         RV_NICE(0x2b, 0x04, 6, 10, 11),
+        /* Wait for the asynchronous FFT sequencer to report idle. */
+        RV_ADDI(12, 0, 1),
+        RV_NICE(0x2b, 0x1f, 6, 0, 12),
+        RV_ANDI(7, 6, 1),
+        RV_BNE(7, 0, -8),
         RV_ADDI(6, 0, 1), RV_SW(6, 5, 0),
         0x0000006f,
     };
@@ -316,9 +328,12 @@ static void test_rae_fft_irq(void)
         RV_LUI(10, 0x23020000), RV_ADDI(10, 10, 0x200),
         RV_LUI(11, 0x20000),
         RV_NICE(0x2b, 0x04, 6, 10, 11),
-        /* Read VCSR INT_STATUS (index 10) into x6, store at offset 0. */
+        /* Wait for VCSR INT_STATUS (index 10) SCC (bit 0), then store it. */
         RV_ADDI(12, 0, 10),
-        RV_NICE(0x2b, 0x1f, 6, 0, 12), RV_SW(6, 5, 0),
+        RV_NICE(0x2b, 0x1f, 6, 0, 12),
+        RV_ANDI(7, 6, 1),
+        RV_BEQ(7, 0, -8),
+        RV_SW(6, 5, 0),
         /* Tell the host the completion status is latched. */
         RV_ADDI(6, 0, 1), RV_SW(6, 5, 4),
         /* Wait for host ack1 at 0x20000010. */
@@ -386,6 +401,103 @@ static void test_rae_fft_irq(void)
     g_assert_cmphex(qtest_readl(qts, 0x2000000c), ==, 0);
     g_assert_cmphex(qtest_readb(qts, ECLIC_IP26) & 1, ==, 0);
     qtest_quit(qts);
+    g_assert_cmpint(unlink(path), ==, 0);
+}
+
+static void test_rae_fft_delay(void)
+{
+    static const uint32_t program[] = {
+        RV_LUI(5, 0x20000000),
+        RV_LUI(10, 0x23020000), RV_ADDI(10, 10, 0x200),
+        RV_LUI(11, 0x20000),
+        RV_ADDI(12, 0, 1),                 /* VCSR STATUS index */
+        RV_ADDI(13, 0, 10),                /* VCSR INT_STATUS index */
+        RV_CSR(20, 0xb00, 0, 2),           /* mcycle before launch */
+        RV_NICE(0x2b, 0x04, 6, 10, 11),    /* launch FFT */
+        RV_NICE(0x2b, 0x1f, 6, 0, 12),     /* read STATUS immediately */
+        RV_SW(6, 5, 0),
+        RV_NICE(0x2b, 0x1f, 7, 0, 13),     /* read INT_STATUS */
+        RV_SW(7, 5, 4),
+        RV_NICE(0x2b, 0x1f, 6, 0, 12),     /* poll busy clear */
+        RV_ANDI(7, 6, 1),
+        RV_BNE(7, 0, -8),
+        RV_CSR(21, 0xb00, 0, 2),           /* mcycle after busy clear */
+        RV_NICE(0x2b, 0x1f, 7, 0, 13),     /* poll SCC set */
+        RV_ANDI(8, 7, 1),
+        RV_BEQ(8, 0, -8),
+        RV_CSR(22, 0xb00, 0, 2),           /* mcycle after SCC set */
+        RV_SW(20, 5, 8),
+        RV_SW(21, 5, 12),
+        RV_SW(22, 5, 16),
+        RV_SW(7, 5, 20),
+        RV_ADDI(6, 0, 1),
+        RV_SW(6, 5, 24),
+        0x0000006f,
+    };
+    static const struct {
+        unsigned int count;
+        uint32_t cycles;
+    } cases[] = {
+        /* RTL sequencer latency for m=5..8, TURNAROUND_CYCLE=10. */
+        { 32, 424 },
+        { 64, 844 },
+        { 128, 1760 },
+        { 256, 3764 },
+    };
+    uint32_t image[G_N_ELEMENTS(program)];
+    g_autofree char *path = NULL;
+    int fd;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    for (size_t i = 0; i < G_N_ELEMENTS(program); i++) {
+        image[i] = cpu_to_le32(program[i]);
+    }
+    fd = g_file_open_tmp("tasman-fft-delay-XXXXXX", &path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    for (unsigned int c = 0; c < G_N_ELEMENTS(cases); c++) {
+        g_autofree char *args = NULL;
+        QTestState *qts;
+        uint32_t immediate_busy, immediate_scc, start, busy_end, scc_end;
+        uint32_t busy_cycles, scc_cycles, final_scc;
+
+        image[1] = cpu_to_le32(RV_LUI(10, 0x23020000 | (c << 13)));
+        g_assert_true(g_file_set_contents(path, (const char *)image,
+                                          sizeof(image), NULL));
+        args = g_strdup_printf(
+            "-machine tasman_emu -accel tcg -S -serial null "
+            "-icount shift=5,align=off,sleep=off -kernel %s", path);
+        qts = qtest_init(args);
+        qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+        for (int i = 0; i < 300 && !qtest_readl(qts, 0x20000018); i++) {
+            g_usleep(10000);
+        }
+        g_assert_cmphex(qtest_readl(qts, 0x20000018), ==, 1);
+        immediate_busy = qtest_readl(qts, 0x20000000);
+        immediate_scc = qtest_readl(qts, 0x20000004);
+        start = qtest_readl(qts, 0x20000008);
+        busy_end = qtest_readl(qts, 0x2000000c);
+        scc_end = qtest_readl(qts, 0x20000010);
+        final_scc = qtest_readl(qts, 0x20000014);
+        busy_cycles = busy_end - start;
+        scc_cycles = scc_end - start;
+        g_test_message("FFT %u: expected %u, busy %u, scc %u",
+                       cases[c].count, cases[c].cycles,
+                       busy_cycles, scc_cycles);
+
+        g_assert_cmphex(immediate_busy, ==, 1);
+        g_assert_cmphex(immediate_scc, ==, 0);
+        g_assert_cmphex(final_scc & 1, ==, 1);
+        g_assert_cmpuint(busy_cycles, >=, cases[c].cycles);
+        g_assert_cmpuint(busy_cycles, <=, cases[c].cycles + 128);
+        g_assert_cmpuint(scc_cycles, >=, busy_cycles);
+        g_assert_cmpuint(scc_cycles, <=, cases[c].cycles + 256);
+        qtest_quit(qts);
+    }
     g_assert_cmpint(unlink(path), ==, 0);
 }
 
@@ -1074,6 +1186,7 @@ int main(int argc, char **argv)
     qtest_add_func("/tasman/cpu-extensions", test_cpu_extensions);
     qtest_add_func("/tasman/rae-scalar", test_rae_scalar);
     qtest_add_func("/tasman/rae-fft", test_rae_fft);
+    qtest_add_func("/tasman/rae-fft-delay", test_rae_fft_delay);
     qtest_add_func("/tasman/rae-fft-irq", test_rae_fft_irq);
     qtest_add_func("/tasman/mcycle-frequency", test_mcycle_frequency);
     return g_test_run();

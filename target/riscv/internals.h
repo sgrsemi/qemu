@@ -23,6 +23,8 @@
 #include "exec/memop.h"
 
 bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra);
+void riscv_tasman_rae_init(CPURISCVState *env);
+void riscv_tasman_rae_reset(CPURISCVState *env);
 
 /*
  * The current MMU Modes are:

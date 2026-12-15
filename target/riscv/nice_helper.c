@@ -26,14 +26,19 @@
 #ifndef CONFIG_USER_ONLY
 #include "exec/cpu-common.h"
 #include "hw/intc/nuclei_eclic.h"
+#include "qemu/timer.h"
 #include <math.h>
 #endif
 
-/* Tasman RAE VCSR interrupt registers and ECLIC source (IRQ26 in RTL). */
+/* Tasman RAE VCSR registers and ECLIC source (IRQ26 in RTL). */
+#define TASMAN_RAE_VCSR_STATUS 1
 #define TASMAN_RAE_VCSR_INT_STATUS 10
 #define TASMAN_RAE_VCSR_INT_ENABLE 11
 #define TASMAN_RAE_INT_STATUS_SCC (1u << 0)
 #define TASMAN_RAE_IRQ 26
+/* RAE/core clock is 40 MHz, matching the fixed mcycle rate. */
+#define TASMAN_RAE_CYCLE_NS 25
+#define TASMAN_RAE_FFT_TURNAROUND_CYCLES 10
 
 uint32_t nice_buf[3] = {0};
 
@@ -319,21 +324,28 @@ target_ulong HELPER(rowsum)(CPURISCVState *env, target_ulong rs1)
     return 0;
 }
 
-static float_status tasman_rae_float_status(CPURISCVState *env, uintptr_t ra)
+static const FloatRoundMode tasman_rae_round_modes[] = {
+    float_round_nearest_even, float_round_to_zero, float_round_up,
+    float_round_down, float_round_ties_away,
+};
+
+static float_status tasman_rae_float_status_mode(unsigned int mode)
 {
-    static const FloatRoundMode modes[] = {
-        float_round_nearest_even, float_round_to_zero, float_round_up,
-        float_round_down, float_round_ties_away,
-    };
-    unsigned int mode = env->tasman_rae_vcsr[6] & 7;
     float_status status = { 0 };
 
-    if (mode >= ARRAY_SIZE(modes)) {
+    set_default_nan_mode(true, &status);
+    set_float_rounding_mode(tasman_rae_round_modes[mode], &status);
+    return status;
+}
+
+static float_status tasman_rae_float_status(CPURISCVState *env, uintptr_t ra)
+{
+    unsigned int mode = env->tasman_rae_vcsr[6] & 7;
+
+    if (mode >= ARRAY_SIZE(tasman_rae_round_modes)) {
         riscv_raise_exception(env, RISCV_EXCP_ILLEGAL_INST, ra);
     }
-    set_default_nan_mode(true, &status);
-    set_float_rounding_mode(modes[mode], &status);
-    return status;
+    return tasman_rae_float_status_mode(mode);
 }
 
 #ifndef CONFIG_USER_ONLY
@@ -354,12 +366,13 @@ static hwaddr tasman_rae_fft_addr(unsigned int base, unsigned int sample)
     return 0x20000000 + row * 16 + (sample & 1) * 8;
 }
 
-static void tasman_rae_fft(CPURISCVState *env, unsigned int base,
-                           unsigned int log2_length, unsigned int window,
-                           uintptr_t ra)
+static void tasman_rae_fft_compute(CPURISCVState *env, unsigned int base,
+                                   unsigned int log2_length,
+                                   unsigned int window,
+                                   unsigned int rounding)
 {
     float32 real[256], imag[256];
-    float_status status = tasman_rae_float_status(env, ra);
+    float_status status = tasman_rae_float_status_mode(rounding);
     unsigned int count = 1u << log2_length;
 
     for (unsigned int i = 0; i < count; i++) {
@@ -420,6 +433,72 @@ static void tasman_rae_fft(CPURISCVState *env, unsigned int base,
         stl_le_p(bytes + 4, imag[reverse]);
         cpu_physical_memory_write(tasman_rae_fft_addr(base, i), bytes, 8);
     }
+}
+
+/*
+ * Cycle latency of the RTL sequencer from latching VFFF (trigger edge) until
+ * sqr_idle returns high:
+ *
+ *   SHPE (N) + BREV (N)
+ *   + m rounds of BUTT (N/2) + TWDL (N)
+ *   + (2*m + 2) turnarounds of TURNAROUND_CYCLE cycles.
+ */
+static uint64_t tasman_rae_fft_cycles(unsigned int log2_length)
+{
+    uint64_t count = 1ULL << log2_length;
+
+    return 2 * count + (count / 2 + count) * log2_length +
+           2 * (log2_length + 1) * TASMAN_RAE_FFT_TURNAROUND_CYCLES;
+}
+
+static void tasman_rae_fft_complete(void *opaque)
+{
+    CPURISCVState *env = opaque;
+
+    if (!env->tasman_rae_fft_busy) {
+        return;
+    }
+    tasman_rae_fft_compute(env, env->tasman_rae_fft_base,
+                           env->tasman_rae_fft_log2_length,
+                           env->tasman_rae_fft_window,
+                           env->tasman_rae_fft_rounding);
+    env->tasman_rae_fft_busy = false;
+    /* INT_STATUS.SCC is set on the rising edge of sqr_idle, one clock
+     * after the sequencer reports idle. */
+    timer_mod_ns(env->tasman_rae_fft_scc_timer,
+                 qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TASMAN_RAE_CYCLE_NS);
+}
+
+static void tasman_rae_fft_scc(void *opaque)
+{
+    CPURISCVState *env = opaque;
+
+    env->tasman_rae_vcsr[TASMAN_RAE_VCSR_INT_STATUS] |=
+        TASMAN_RAE_INT_STATUS_SCC;
+    tasman_rae_update_irq(env);
+}
+
+void riscv_tasman_rae_init(CPURISCVState *env)
+{
+    env->tasman_rae_fft_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                             tasman_rae_fft_complete, env);
+    env->tasman_rae_fft_scc_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                                 tasman_rae_fft_scc, env);
+}
+
+void riscv_tasman_rae_reset(CPURISCVState *env)
+{
+    if (env->tasman_rae_fft_timer) {
+        timer_del(env->tasman_rae_fft_timer);
+    }
+    if (env->tasman_rae_fft_scc_timer) {
+        timer_del(env->tasman_rae_fft_scc_timer);
+    }
+    env->tasman_rae_fft_busy = false;
+    env->tasman_rae_fft_base = 0;
+    env->tasman_rae_fft_log2_length = 0;
+    env->tasman_rae_fft_window = 0;
+    env->tasman_rae_fft_rounding = 0;
 }
 #endif
 
@@ -484,18 +563,27 @@ bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra)
         unsigned int base = a & 0x1fff;
         unsigned int length = (a >> 13) & 7;
         unsigned int window = (a >> 29) & 1 ? 2 : (b >> 30) & 3;
+        unsigned int rounding = env->tasman_rae_vcsr[6] & 7;
 
         if (length > 3 || window > 2 ||
             ((a >> 16) & 3) == (base & 3)) {
             return false;
         }
-        tasman_rae_fft(env, base, length + 5, window, ra);
-        /* Sequencer computation complete (VCSR INT_STATUS.SCC) is set on
-         * the rising edge of sqr_idle; the transform is synchronous here,
-         * so it completes when the instruction helper returns. */
-        env->tasman_rae_vcsr[TASMAN_RAE_VCSR_INT_STATUS] |=
-            TASMAN_RAE_INT_STATUS_SCC;
-        tasman_rae_update_irq(env);
+        if (rounding >= ARRAY_SIZE(tasman_rae_round_modes)) {
+            riscv_raise_exception(env, RISCV_EXCP_ILLEGAL_INST, ra);
+        }
+        if (!env->tasman_rae_fft_busy) {
+            uint64_t cycles = tasman_rae_fft_cycles(length + 5);
+            uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+            env->tasman_rae_fft_base = base;
+            env->tasman_rae_fft_log2_length = length + 5;
+            env->tasman_rae_fft_window = window;
+            env->tasman_rae_fft_rounding = rounding;
+            env->tasman_rae_fft_busy = true;
+            timer_mod_ns(env->tasman_rae_fft_timer,
+                         now + cycles * TASMAN_RAE_CYCLE_NS);
+        }
         result = 0;
 #else
         return false;
@@ -569,6 +657,9 @@ bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra)
         }
         result = index < ARRAY_SIZE(env->tasman_rae_vcsr) ?
                  env->tasman_rae_vcsr[index] : 0;
+        if (index == TASMAN_RAE_VCSR_STATUS) {
+            result = env->tasman_rae_fft_busy ? 1 : 0;
+        }
         if (funct7 & 0x40) {
             switch (index) {
             case 0:

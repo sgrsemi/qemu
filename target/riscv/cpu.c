@@ -1517,6 +1517,9 @@ static void riscv_cpu_reset_hold(Object *obj)
         env->tasman_rae_vcsr[0] = 0x00010001;
         env->tasman_rae_vcsr[4] = 1;
         env->tasman_rae_acc = 0;
+#ifndef CONFIG_USER_ONLY
+        riscv_tasman_rae_reset(env);
+#endif
     }
     set_default_nan_mode(1, &env->fp_status);
     env->vill = true;
@@ -1693,6 +1696,9 @@ static void riscv_cpu_realize(DeviceState *dev, Error **errp)
     riscv_cpu_register_gdb_regs_for_features(cs);
 
 #ifndef CONFIG_USER_ONLY
+    if (cpu->cfg.tasman_rae) {
+        riscv_tasman_rae_init(&cpu->env);
+    }
     if (cpu->cfg.debug) {
         riscv_trigger_realize(&cpu->env);
     }

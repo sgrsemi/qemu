@@ -473,7 +473,7 @@ static bool tasman_rae_needed(void *opaque)
 
 static const VMStateDescription vmstate_tasman_rae = {
     .name = "cpu/tasman-rae",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .needed = tasman_rae_needed,
     .fields = (const VMStateField[]) {
@@ -481,6 +481,13 @@ static const VMStateDescription vmstate_tasman_rae = {
         VMSTATE_UINT32(env.tasman_rae_acc, RISCVCPU),
         VMSTATE_UINT32_ARRAY(env.tasman_rae_vrf, RISCVCPU, 128),
         VMSTATE_UINT32_ARRAY(env.tasman_rae_vec_acc, RISCVCPU, 4),
+        VMSTATE_BOOL_V(env.tasman_rae_fft_busy, RISCVCPU, 2),
+        VMSTATE_UINT32_V(env.tasman_rae_fft_base, RISCVCPU, 2),
+        VMSTATE_UINT32_V(env.tasman_rae_fft_log2_length, RISCVCPU, 2),
+        VMSTATE_UINT32_V(env.tasman_rae_fft_window, RISCVCPU, 2),
+        VMSTATE_UINT32_V(env.tasman_rae_fft_rounding, RISCVCPU, 2),
+        VMSTATE_TIMER_PTR_V(env.tasman_rae_fft_timer, RISCVCPU, 2),
+        VMSTATE_TIMER_PTR_V(env.tasman_rae_fft_scc_timer, RISCVCPU, 2),
         VMSTATE_END_OF_LIST()
     }
 };

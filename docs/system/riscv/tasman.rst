@@ -129,8 +129,8 @@ sampling schedule. FIFO overflow is reported as a DMA status error.
 If a completed DMA chirp has undrained, missing or an odd number of
 samples, an error is reported and sampling stops until the control
 configuration is changed. The DMA and interrupt timing are not
-cycle-exact; RAE arbitration and asynchronous FFT timing are not modeled.
-The ADC EOC status remains zero.
+cycle-exact; RAE arbitration and overlapping accelerator operations are
+not modeled. The ADC EOC status remains zero.
 
 The RFPLL at 0x40005000 implements the register map, fractional divider
 and sawtooth ramp generator described in :doc:`tasman-rfpll`.  While the
@@ -147,29 +147,43 @@ modes 0 through 4 are supported; modes 5 through 7 raise an illegal
 instruction when arithmetic is attempted.
 
 The RAE also supports forward, unscaled 32-, 64-, 128- and 256-point FFTs
-with Hann window, when the second source equals the destination and the
-first source is in another bank. The transform reads and writes the
-destination bank synchronously; scratch-bank contents and accelerator cycle
-timing are not modeled. It uses the RTL's length-dependent 1024-point Hann
-ROM indexing, not a conventional Hann window for each length. Host
-floating-point arithmetic is not bit-exact with the hardware.
+with no window, Hann or Hamming window, when the second source equals the
+destination and the first source is in another bank. The VFFF instruction is
+non-blocking: it starts the transform and returns immediately, and the
+result is written to the destination bank when the transform completes.
+Scratch-bank contents are not modeled. The transform uses the RTL's
+length-dependent 1024-point window ROM indexing, not a conventional window
+for each length. Host floating-point arithmetic is not bit-exact with the
+hardware.
+
+The FFT sequencer latency is derived from the RTL state machine. For an
+N = 2^m point transform (m = 5 through 8), the number of 40 MHz core cycles
+from latching the VFFF request until the sequencer reports idle is::
+
+  2*N + (3/2)*m*N + 2*(m + 1)*10
+
+The final term models the RTL ``TURNAROUND_CYCLE`` of 10 cycles around the
+``SHPE``, ``BUTT``, ``TWDL`` and ``BREV`` states. This gives 424 cycles
+(10.6 us) for 32 points, 844 (21.1 us) for 64, 1760 (44.0 us) for 128 and
+3764 (94.1 us) for 256 points. VCSR STATUS (index 1) bit 0 reads as one
+while the transform is pending and returns to zero when it completes. The
+delay uses QEMU's virtual clock, so reproducible latency requires
+``-icount``; the guest mcycle counter advances at the same 40 MHz rate.
+Issuing another VFFF while a transform is pending leaves the active
+transform unchanged instead of starting a second one.
 
 The RAE FFT-completion interrupt mechanism from the RTL is modeled: VCSR
-INT_STATUS (index 10, bit 0 = sequencer computation complete) is set when an
-FFT completes and is write-one-to-clear; VCSR INT_ENABLE (index 11, bit 0)
-masks the level-sensitive `rae_irq` line connected to ECLIC source 26. Since
-the FFT helper is synchronous, completion is signalled when the FFT
-instruction finishes rather than after a cycle-accurate transform latency.
+INT_STATUS (index 10, bit 0 = sequencer computation complete) is set on the
+rising edge of the sequencer idle signal, one 40 MHz cycle after the busy
+bit clears, and is write-one-to-clear. VCSR INT_ENABLE (index 11, bit 0)
+masks the level-sensitive ``rae_irq`` line connected to ECLIC source 26.
 Writing INT_STATUS or INT_ENABLE updates the ECLIC input immediately, so a
 guest handler can acknowledge the source with a W1C write and release IRQ26.
-VCSR STATUS bit 0 (busy) still reads as zero because no overlapping
-accelerator operation is modeled.
 
 Other vector operations and fixed-function modes are not implemented.
 Those encodings fall through to the existing NICE plugin dispatch; without
-a matching handler they raise an illegal-instruction exception. VCSR busy
-status does not model an asynchronous accelerator: FFT completion is raised
-synchronously when the FFT instruction helper finishes.
+a matching handler they raise an illegal-instruction exception.
+Overlapping accelerator operations remain unmodeled.
 
 Qt frontend
 -----------

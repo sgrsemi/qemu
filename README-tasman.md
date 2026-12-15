@@ -288,8 +288,10 @@ in [`nice_helper.c`](target/riscv/nice_helper.c). Its state is reset and
 migrated with the CPU. Floating-point arithmetic uses SoftFloat and is an
 approximation of the RAE hardware; scalar rounding modes 5--7 are not
 implemented and cause an illegal instruction for scalar arithmetic.
-Accelerator cycle timing, overlapping operations, VCSR busy status and
-scratch-bank contents are not modeled. See
+For FFTs, the RTL sequencer latency and VCSR STATUS busy bit are modeled
+using a 40 MHz virtual timer, and the completion interrupt is raised after
+that latency. Overlapping accelerator operations and scratch-bank contents
+are not modeled. See
 [the board documentation](docs/system/riscv/tasman.rst).
 
 The emulator has two paths:
