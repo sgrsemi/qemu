@@ -149,15 +149,27 @@ instruction when arithmetic is attempted.
 The RAE also supports forward, unscaled 32-, 64-, 128- and 256-point FFTs
 with Hann window, when the second source equals the destination and the
 first source is in another bank. The transform reads and writes the
-destination bank synchronously; scratch-bank contents, accelerator timing
-and FFT interrupts are not modeled. It uses the RTL's length-dependent
-1024-point Hann ROM indexing, not a conventional Hann window for each
-length. Host floating-point arithmetic is not bit-exact with the hardware.
+destination bank synchronously; scratch-bank contents and accelerator cycle
+timing are not modeled. It uses the RTL's length-dependent 1024-point Hann
+ROM indexing, not a conventional Hann window for each length. Host
+floating-point arithmetic is not bit-exact with the hardware.
 
-Other vector operations, reduction, FFT modes and sine/cosine are not implemented.
-These encodings fall through to the existing NICE plugin dispatch; without
-a matching handler they raise an illegal-instruction exception. VCSR status
-and interrupts do not model an asynchronous accelerator.
+The RAE FFT-completion interrupt mechanism from the RTL is modeled: VCSR
+INT_STATUS (index 10, bit 0 = sequencer computation complete) is set when an
+FFT completes and is write-one-to-clear; VCSR INT_ENABLE (index 11, bit 0)
+masks the level-sensitive `rae_irq` line connected to ECLIC source 26. Since
+the FFT helper is synchronous, completion is signalled when the FFT
+instruction finishes rather than after a cycle-accurate transform latency.
+Writing INT_STATUS or INT_ENABLE updates the ECLIC input immediately, so a
+guest handler can acknowledge the source with a W1C write and release IRQ26.
+VCSR STATUS bit 0 (busy) still reads as zero because no overlapping
+accelerator operation is modeled.
+
+Other vector operations and fixed-function modes are not implemented.
+Those encodings fall through to the existing NICE plugin dispatch; without
+a matching handler they raise an illegal-instruction exception. VCSR busy
+status does not model an asynchronous accelerator: FFT completion is raised
+synchronously when the FFT instruction helper finishes.
 
 Qt frontend
 -----------

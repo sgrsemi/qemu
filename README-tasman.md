@@ -280,14 +280,16 @@ from the QEMU checkout (the optional integration test uses an existing
 
 ## Extending NICE instructions
 
-The Tasman CPU currently implements scalar RAE arithmetic, scalar
-accumulator operations, VCSR access and bank allocation/conflict checks
+The Tasman CPU currently implements scalar and vector RAE arithmetic,
+accumulator operations, reductions, the fixed 32/64/128/256-point FFT,
+sine/cosine, VCSR access, bank allocation/conflict checks, and the RAE
+FFT-completion interrupt (VCSR INT_STATUS/INT_ENABLE driving ECLIC IRQ26)
 in [`nice_helper.c`](target/riscv/nice_helper.c). Its state is reset and
-migrated with the CPU. Scalar floating-point arithmetic uses SoftFloat
-and is an approximation of the RAE hardware; rounding modes 5--7 are
-not implemented and cause an illegal instruction for scalar arithmetic.
-Vector operations, reductions, FFT, sine/cosine and accelerator timing
-and interrupts are not implemented. See
+migrated with the CPU. Floating-point arithmetic uses SoftFloat and is an
+approximation of the RAE hardware; scalar rounding modes 5--7 are not
+implemented and cause an illegal instruction for scalar arithmetic.
+Accelerator cycle timing, overlapping operations, VCSR busy status and
+scratch-bank contents are not modeled. See
 [the board documentation](docs/system/riscv/tasman.rst).
 
 The emulator has two paths:

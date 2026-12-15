@@ -25,10 +25,35 @@
 #include "internals.h"
 #ifndef CONFIG_USER_ONLY
 #include "exec/cpu-common.h"
+#include "hw/intc/nuclei_eclic.h"
 #include <math.h>
 #endif
 
+/* Tasman RAE VCSR interrupt registers and ECLIC source (IRQ26 in RTL). */
+#define TASMAN_RAE_VCSR_INT_STATUS 10
+#define TASMAN_RAE_VCSR_INT_ENABLE 11
+#define TASMAN_RAE_INT_STATUS_SCC (1u << 0)
+#define TASMAN_RAE_IRQ 26
+
 uint32_t nice_buf[3] = {0};
+
+static void tasman_rae_update_irq(CPURISCVState *env)
+{
+#ifndef CONFIG_USER_ONLY
+    uint32_t status, enable;
+
+    if (!env->eclic) {
+        return;
+    }
+    status = env->tasman_rae_vcsr[TASMAN_RAE_VCSR_INT_STATUS];
+    enable = env->tasman_rae_vcsr[TASMAN_RAE_VCSR_INT_ENABLE];
+    /* RTL: rae_irq = |(INT_STATUS & INT_ENABLE), level-sensitive. */
+    nuclei_eclic_irq_request(env, TASMAN_RAE_IRQ,
+                             (status & enable & TASMAN_RAE_INT_STATUS_SCC) != 0);
+#else
+    (void)env;
+#endif
+}
 
 static inline uint32_t nice_ld32(CPURISCVState *env, target_ulong addr,
                                  uintptr_t ra)
@@ -465,6 +490,12 @@ bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra)
             return false;
         }
         tasman_rae_fft(env, base, length + 5, window, ra);
+        /* Sequencer computation complete (VCSR INT_STATUS.SCC) is set on
+         * the rising edge of sqr_idle; the transform is synchronous here,
+         * so it completes when the instruction helper returns. */
+        env->tasman_rae_vcsr[TASMAN_RAE_VCSR_INT_STATUS] |=
+            TASMAN_RAE_INT_STATUS_SCC;
+        tasman_rae_update_irq(env);
         result = 0;
 #else
         return false;
@@ -545,14 +576,19 @@ bool riscv_tasman_rae_exec(CPURISCVState *env, uint32_t insn, uintptr_t ra)
             case 7:
             case 8:
             case 9:
-            case 11:
                 env->tasman_rae_vcsr[index] = a;
                 break;
             case 5:
                 env->tasman_rae_vcsr[index] = a & 0xffff;
                 break;
             case 10:
+                /* Write-one-to-clear completion status. */
                 env->tasman_rae_vcsr[index] &= ~a;
+                tasman_rae_update_irq(env);
+                break;
+            case 11:
+                env->tasman_rae_vcsr[index] = a;
+                tasman_rae_update_irq(env);
                 break;
             }
         }

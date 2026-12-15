@@ -21,6 +21,7 @@
 #define RFPLL 0x40005000
 #define ECLIC_IP19 (0x18021000 + 19 * 4)
 #define ECLIC_IP24 (0x18021000 + 24 * 4)
+#define ECLIC_IP26 (0x18021000 + 26 * 4)
 
 #define RV_LUI(rd, imm) ((imm) | ((rd) << 7) | 0x37)
 #define RV_ADDI(rd, rs1, imm) \
@@ -303,6 +304,88 @@ static void test_rae_fft(void)
             qtest_quit(qts);
         }
     }
+    g_assert_cmpint(unlink(path), ==, 0);
+}
+
+static void test_rae_fft_irq(void)
+{
+    static const uint32_t program[] = {
+        RV_LUI(5, 0x20000000),
+        /* FFT32: dst row 0x200, src1 row 0x302, no scaling, length field 0,
+         * Hann window bit set (matches test_rae_fft). */
+        RV_LUI(10, 0x23020000), RV_ADDI(10, 10, 0x200),
+        RV_LUI(11, 0x20000),
+        RV_NICE(0x2b, 0x04, 6, 10, 11),
+        /* Read VCSR INT_STATUS (index 10) into x6, store at offset 0. */
+        RV_ADDI(12, 0, 10),
+        RV_NICE(0x2b, 0x1f, 6, 0, 12), RV_SW(6, 5, 0),
+        /* Tell the host the completion status is latched. */
+        RV_ADDI(6, 0, 1), RV_SW(6, 5, 4),
+        /* Wait for host ack1 at 0x20000010. */
+        RV_ADDI(20, 5, 0x10),
+        RV_LW(6, 20, 0), RV_ADDI(7, 6, 0xfff), RV_BNE(7, 0, -8),
+        /* Write VCSR INT_ENABLE (index 11) = 1. */
+        RV_ADDI(12, 0, 1), RV_ADDI(13, 0, 11),
+        RV_NICE(0x2b, 0x5f, 0, 12, 13),
+        RV_SW(6, 5, 8),
+        /* Wait for host ack2 at 0x20000014. */
+        RV_ADDI(20, 5, 0x14),
+        RV_LW(6, 20, 0), RV_ADDI(7, 6, 0xfff), RV_BNE(7, 0, -8),
+        /* Write INT_STATUS = 1 (W1C), then read it back at offset 0xc. */
+        RV_ADDI(12, 0, 1), RV_ADDI(13, 0, 10),
+        RV_NICE(0x2b, 0x5f, 0, 12, 13),
+        RV_ADDI(12, 0, 10),
+        RV_NICE(0x2b, 0x1f, 6, 0, 12), RV_SW(6, 5, 12),
+        RV_ADDI(6, 0, 1), RV_SW(6, 5, 0x18),
+        0x0000006f,
+    };
+    uint32_t image[G_N_ELEMENTS(program)];
+    g_autofree char *path = NULL;
+    g_autofree char *args = NULL;
+    QTestState *qts;
+    int fd;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    for (size_t i = 0; i < G_N_ELEMENTS(program); i++) {
+        image[i] = cpu_to_le32(program[i]);
+    }
+    fd = g_file_open_tmp("tasman-fft-irq-XXXXXX", &path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    g_assert_true(g_file_set_contents(path, (const char *)image,
+                                      sizeof(image), NULL));
+    args = g_strdup_printf("-machine tasman_emu -accel tcg -S "
+                           "-serial null -kernel %s", path);
+    qts = qtest_init(args);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+
+    for (int i = 0; i < 300 && !qtest_readl(qts, 0x20000004); i++) {
+        g_usleep(10000);
+    }
+    /* The transform completed and latched INT_STATUS.SCC while IRQ26 was
+     * still masked by INT_ENABLE. */
+    g_assert_cmphex(qtest_readl(qts, 0x20000000), ==, 1);
+    g_assert_cmphex(qtest_readb(qts, ECLIC_IP26) & 1, ==, 0);
+    qtest_writel(qts, 0x20000010, 1);
+
+    for (int i = 0; i < 300 && !qtest_readl(qts, 0x20000008); i++) {
+        g_usleep(10000);
+    }
+    /* Enabling INT_ENABLE raises the level-sensitive ECLIC IRQ26 input. */
+    g_assert_cmphex(qtest_readb(qts, ECLIC_IP26) & 1, ==, 1);
+    qtest_writel(qts, 0x20000014, 1);
+
+    for (int i = 0; i < 300 && !qtest_readl(qts, 0x20000018); i++) {
+        g_usleep(10000);
+    }
+    /* Clearing INT_STATUS with a W1C write deasserts IRQ26. */
+    g_assert_cmphex(qtest_readl(qts, 0x2000000c), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, ECLIC_IP26) & 1, ==, 0);
+    qtest_quit(qts);
     g_assert_cmpint(unlink(path), ==, 0);
 }
 
@@ -991,6 +1074,7 @@ int main(int argc, char **argv)
     qtest_add_func("/tasman/cpu-extensions", test_cpu_extensions);
     qtest_add_func("/tasman/rae-scalar", test_rae_scalar);
     qtest_add_func("/tasman/rae-fft", test_rae_fft);
+    qtest_add_func("/tasman/rae-fft-irq", test_rae_fft_irq);
     qtest_add_func("/tasman/mcycle-frequency", test_mcycle_frequency);
     return g_test_run();
 }
