@@ -117,3 +117,10 @@ config NUCLEI_EVALSOC
     select NUCLEI_IREGION
     select NUCLEI_MISC
     select NUCLEI_TEST
+
+config TASMAN
+    bool
+    select NUCLEI_ECLIC
+    select NUCLEI_SYSTIMER
+    select NUCLEI_IREGION
+    select UNIMP

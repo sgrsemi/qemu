@@ -1045,6 +1045,7 @@ static int get_physical_address_smpu(CPURISCVState *env, int *prot, hwaddr addr,
     bool smpu_has_privs;
 
     if (!riscv_cpu_cfg(env)->smpu) {
+        *prot = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
         return TRANSLATE_SUCCESS;
     }
 

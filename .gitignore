@@ -1,5 +1,8 @@
 /GNUmakefile
 /build/
+/build-windows/
+/artifacts/
+/subprojects.tar.xz
 /.cache/
 /.vscode/
 *.pyc

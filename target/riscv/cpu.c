@@ -209,6 +209,7 @@ const RISCVIsaExtData isa_edata_arr[] = {
     ISA_EXT_DATA_ENTRY(svinval, PRIV_VERSION_1_12_0, ext_svinval),
     ISA_EXT_DATA_ENTRY(svnapot, PRIV_VERSION_1_12_0, ext_svnapot),
     ISA_EXT_DATA_ENTRY(svpbmt, PRIV_VERSION_1_12_0, ext_svpbmt),
+    ISA_EXT_DATA_ENTRY(xnice, PRIV_VERSION_1_12_0, ext_xnice),
     ISA_EXT_DATA_ENTRY(xtheadba, PRIV_VERSION_1_11_0, ext_xtheadba),
     ISA_EXT_DATA_ENTRY(xtheadbb, PRIV_VERSION_1_11_0, ext_xtheadbb),
     ISA_EXT_DATA_ENTRY(xtheadbs, PRIV_VERSION_1_11_0, ext_xtheadbs),
@@ -1512,6 +1513,15 @@ static void riscv_cpu_reset_hold(Object *obj)
     riscv_cpu_update_mask(env);
     cs->exception_index = RISCV_EXCP_NONE;
     env->load_res = -1;
+    if (cpu->cfg.ext_xnice) {
+        memset(env->tasman_rae_vcsr, 0, sizeof(env->tasman_rae_vcsr));
+        env->tasman_rae_vcsr[0] = 0x00010001;
+        env->tasman_rae_vcsr[4] = 1;
+        env->tasman_rae_acc = 0;
+#ifndef CONFIG_USER_ONLY
+        riscv_tasman_rae_reset(env);
+#endif
+    }
     set_default_nan_mode(1, &env->fp_status);
     env->vill = true;
 
@@ -1687,6 +1697,9 @@ static void riscv_cpu_realize(DeviceState *dev, Error **errp)
     riscv_cpu_register_gdb_regs_for_features(cs);
 
 #ifndef CONFIG_USER_ONLY
+    if (cpu->cfg.ext_xnice) {
+        riscv_tasman_rae_init(&cpu->env);
+    }
     if (cpu->cfg.debug) {
         riscv_trigger_realize(&cpu->env);
     }
@@ -2101,6 +2114,7 @@ const RISCVCPUMultiExtConfig riscv_cpu_extensions[] = {
 };
 
 const RISCVCPUMultiExtConfig riscv_cpu_vendor_exts[] = {
+    MULTI_EXT_CFG_BOOL("xnice", ext_xnice, false),
     MULTI_EXT_CFG_BOOL("xtheadba", ext_xtheadba, false),
     MULTI_EXT_CFG_BOOL("xtheadbb", ext_xtheadbb, false),
     MULTI_EXT_CFG_BOOL("xtheadbs", ext_xtheadbs, false),

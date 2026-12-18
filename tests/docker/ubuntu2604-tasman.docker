@@ -1,0 +1,68 @@
+# Single runner image for the Tasman emulator CI.
+#
+# It contains the QEMU build toolchain, the GUI packaging toolchain
+# (PySide6, PyInstaller, patchelf) and the Qt runtime libraries. Rebuild and
+# push it from an internet-connected host when requirements change; GitLab
+# jobs do not install packages from the network.
+#
+#   docker build -t qemu-tasman-build:26.04 \
+#       -f tests/docker/ubuntu2604-tasman.docker .
+#
+# Optional build args for an internal PyPI mirror:
+#   --build-arg PIP_INDEX_URL=... --build-arg PIP_TRUSTED_HOST=...
+
+FROM ubuntu:26.04
+
+ARG PIP_INDEX_URL
+ARG PIP_TRUSTED_HOST
+
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+        file \
+        git \
+        libfdt-dev \
+        libglib2.0-dev \
+        libpixman-1-dev \
+        libpython3.14 \
+        libgl1 \
+        libegl1 \
+        libxkbcommon0 \
+        libxkbcommon-x11-0 \
+        libxcb-cursor0 \
+        libxcb-icccm4 \
+        libxcb-image0 \
+        libxcb-keysyms1 \
+        libxcb-randr0 \
+        libxcb-render-util0 \
+        libxcb-shape0 \
+        libxcb-sync1 \
+        libxcb-xfixes0 \
+        libxcb-xinerama0 \
+        libxcb-xkb1 \
+        libx11-xcb1 \
+        libfontconfig1 \
+        libdbus-1-3 \
+        ninja-build \
+        patchelf \
+        pkg-config \
+        python3 \
+        python3-venv \
+        tar \
+        xz-utils \
+        zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m venv /opt/tasman-gui-pack \
+    && /opt/tasman-gui-pack/bin/pip install --no-cache-dir \
+        "PySide6-Essentials>=6.5" "pyinstaller>=6.10,<7"
+
+# The packaging job sets TASMAN_PACK_PYTHON to this interpreter.  Keeping the
+# venv off the global PATH preserves the QEMU build job's system Python.
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1
+ENV QT_QPA_PLATFORM=offscreen
+
+WORKDIR /src
+CMD ["bash"]

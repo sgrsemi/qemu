@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Linux-side Windows builder for the Tasman GUI.
+#
+# Windows containers cannot run on a Linux Docker host.  Instead this Fedora
+# image contains:
+#   - the MinGW64 cross toolchain and Windows glib/pixman libraries, used to
+#     build qemu-system-riscv32.exe;
+#   - the official Windows embeddable Python distribution and Windows
+#     PySide6 wheels, used to assemble a portable GUI payload;
+#   - 7-Zip's self-extracting module, used to turn that payload into one
+#     tasman-gui.exe.
+#
+# The GUI is NOT frozen with PyInstaller: PyInstaller cannot cross-compile.
+# The generated exe extracts a relocatable Python + PySide6 + QEMU tree and
+# starts pythonw.exe app\tasman-gui.py.
+#
+# Build on a host with internet access:
+#   docker build -t qemu-tasman-win-builder:42 \
+#       -f tests/docker/fedora42-win-builder.docker .
+#
+# The resulting Linux image is used by build-windows-job and
+# package-windows-job.  No Windows runner is required.
+
+FROM fedora:42
+
+RUN dnf install -y \
+        bash \
+        bison \
+        ca-certificates \
+        curl \
+        diffutils \
+        file \
+        findutils \
+        flex \
+        gcc \
+        gcc-c++ \
+        git \
+        glib2-devel \
+        grep \
+        make \
+        meson \
+        ninja-build \
+        p7zip \
+        pkgconf-pkg-config \
+        pixman-devel \
+        python3 \
+        python3-pip \
+        sed \
+        tar \
+        unzip \
+        which \
+        xz \
+        zlib-devel \
+        mingw64-binutils \
+        mingw64-gcc \
+        mingw64-gcc-c++ \
+        mingw64-glib2 \
+        mingw64-pixman \
+        mingw64-zlib \
+        mingw64-gettext \
+        mingw64-win-iconv \
+        mingw64-pcre2 \
+        mingw64-libffi \
+        mingw64-pkg-config \
+    && dnf clean all
+
+ENV MESON_OPTS="--cross-file=/usr/share/mingw/toolchain-mingw64.meson"
+ENV QEMU_CONFIGURE_OPTS="--cross-prefix=x86_64-w64-mingw32-"
+
+# Windows embeddable Python.  Kept separate from Fedora's Linux Python.
+RUN mkdir -p /opt/windows-python \
+    && curl -fsSL \
+        https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip \
+        -o /tmp/python-embed.zip \
+    && unzip -q /tmp/python-embed.zip -d /opt/windows-python \
+    && rm -f /tmp/python-embed.zip
+
+# Windows PySide6 and its shiboken dependencies.  pip can download wheels
+# for another platform/version without running Windows code.
+RUN printf 'PySide6-Essentials>=6.5\n' > /tmp/win-requirements.txt \
+    && mkdir -p /opt/windows-wheels \
+    && python3 -m pip download \
+        --no-cache-dir \
+        --only-binary=:all: \
+        --platform win_amd64 \
+        --python-version 3.12 \
+        --implementation cp \
+        --dest /opt/windows-wheels \
+        -r /tmp/win-requirements.txt
+
+# 7-Zip SFX module (7zSD.sfx) for the final single exe.  Recent 7-Zip Extra
+# archives no longer ship the installer SFX modules; they live in the LZMA
+# SDK under bin/.  Use the long-lived 23.01 SDK linked from the official
+# download page.
+RUN curl -fsSL https://www.7-zip.org/a/lzma2301.7z \
+        -o /tmp/lzma-sdk.7z \
+    && mkdir -p /opt/lzma-sdk /opt/7z-extra \
+    && 7za x -y -o/opt/lzma-sdk /tmp/lzma-sdk.7z >/dev/null \
+    && sfx="$(find /opt/lzma-sdk -type f -name 7zSD.sfx -print -quit)" \
+    && test -n "$sfx" \
+    && cp "$sfx" /opt/7z-extra/7zSD.sfx \
+    && rm -rf /opt/lzma-sdk /tmp/lzma-sdk.7z
+
+# Visual C++ runtime DLLs for the Windows Python/PySide6 payload.  Windows 11
+# usually provides these, but bundling them makes the portable exe robust.
+RUN curl -fsSL https://aka.ms/vs/17/release/vc_redist.x64.exe \
+        -o /tmp/vc_redist.x64.exe \
+    && mkdir -p /opt/vc-redist \
+    && (7za x -y -o/opt/vc-redist /tmp/vc_redist.x64.exe >/dev/null || true) \
+    && rm -f /tmp/vc_redist.x64.exe
+
+WORKDIR /src
+CMD ["bash"]

@@ -295,6 +295,18 @@ struct CPUArchState {
     /* vector coprocessor state. */
     uint64_t vreg[32 * RV_VLEN_MAX / 64] QEMU_ALIGNED(16);
     uint8_t vnice_mem[VNICE_PRIVATE_MEM_SIZE];
+    uint32_t tasman_rae_vcsr[12];
+    uint32_t tasman_rae_acc;
+    uint32_t tasman_rae_vrf[128];
+    uint32_t tasman_rae_vec_acc[4];
+    /* Tasman RAE FFT sequencer state and completion timers. */
+    QEMUTimer *tasman_rae_fft_timer;
+    QEMUTimer *tasman_rae_fft_scc_timer;
+    uint32_t tasman_rae_fft_base;
+    uint32_t tasman_rae_fft_log2_length;
+    uint32_t tasman_rae_fft_window;
+    uint32_t tasman_rae_fft_rounding;
+    bool tasman_rae_fft_busy;
     target_ulong vxrm;
     target_ulong vxsat;
     target_ulong vl;

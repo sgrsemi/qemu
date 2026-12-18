@@ -1409,7 +1409,8 @@ static void qemu_create_default_devices(void)
         }
     } else {
         if (default_serial) {
-            add_device_config(DEV_SERIAL, vc ?: "null");
+            add_device_config(DEV_SERIAL, machine_class->default_serial ?:
+                              vc ?: "null");
         }
         if (default_parallel) {
             add_device_config(DEV_PARALLEL, vc ?: "null");

@@ -840,6 +840,11 @@ void helper_nice(CPURISCVState *env, uint32_t insn)
     qemu_plugin_nice_info_t info;
     CPUState *cs = env_cpu(env);
 
+    if (env_archcpu(env)->cfg.ext_xnice &&
+        riscv_tasman_rae_exec(env, insn, GETPC())) {
+        return;
+    }
+
     uint32_t rd     = (insn >>  7) & 0x1f;
     uint32_t xs2    = (insn >> 12) & 0x1;
     uint32_t xs1    = (insn >> 13) & 0x1;

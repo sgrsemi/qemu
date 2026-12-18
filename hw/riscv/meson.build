@@ -11,5 +11,6 @@ riscv_ss.add(when: 'CONFIG_SPIKE', if_true: files('spike.c'))
 riscv_ss.add(when: 'CONFIG_MICROCHIP_PFSOC', if_true: files('microchip_pfsoc.c'))
 riscv_ss.add(when: 'CONFIG_ACPI', if_true: files('virt-acpi-build.c'))
 riscv_ss.add(when: 'CONFIG_NUCLEI_EVALSOC', if_true: files('nuclei_evalsoc.c'))
+riscv_ss.add(when: 'CONFIG_TASMAN', if_true: files('tasman.c', 'tasman_rfpll.c'))
 
 hw_arch += {'riscv': riscv_ss}
