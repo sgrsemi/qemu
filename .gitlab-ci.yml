@@ -656,4 +656,3 @@ link-qemu:
     - env::shell
     - user::xl_ci
     - host::whss9
-
