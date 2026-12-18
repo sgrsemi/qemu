@@ -1005,7 +1005,7 @@ static void tasman_cpu_init(Object *obj)
     RISCVCPU *cpu = RISCV_CPU(obj);
 
     riscv_cpu_set_misa_ext(&cpu->env, RVI | RVM | RVA | RVU);
-    cpu->cfg.tasman_rae = true;
+    cpu->cfg.ext_xnice = true;
     cpu->cfg.tasman_mcycle_freq = 40000000;
     cpu->cfg.smpu = false;
     cpu->cfg.ext_smrnmi = false;

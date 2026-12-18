@@ -1137,6 +1137,7 @@ static void test_cpu_extensions(void)
     static const char * const extensions[] = {
         "_zicsr", "_zicntr", "_zifencei", "_zca", "_zcb", "_zcmp",
         "_zcmt", "_zba", "_zbb", "_zbc", "_zbs", "_zicond", "_smepmp",
+        "_xnice",
     };
     QTestState *qts;
     QDict *response;

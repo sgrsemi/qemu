@@ -128,8 +128,8 @@ printf '%s\n' \
 
 `-serial none` prevents UART's default stdio backend from conflicting
 with QMP on stdio. The extension string includes the configured standard
-extensions; NICE uses the dispatch mechanism described below rather
-than a separate `xxlnice` CPU property.
+extensions and `_xnice`, which advertises the RAE NICE accelerator
+implemented by the Tasman model.
 
 ### Raw and ELF execution on stdout
 

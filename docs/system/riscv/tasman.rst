@@ -138,7 +138,9 @@ PLL is enabled it can stream one divider value per 40 MHz reference cycle
 to an external frequency model over a Unix or TCP socket.  Without a
 model endpoint the registers remain usable but no sample timer runs.
 
-The standard ISA extensions from the Tasman SDK are enabled. The Tasman
+The standard ISA extensions from the Tasman SDK are enabled, together
+with the custom ``xnice`` extension that advertises the RAE NICE
+accelerator. The Tasman
 RAE model implements scalar add, subtract, multiply, divide, integer/float
 conversion, comparison, multiply-accumulate and accumulator load, as well
 as VCSR and bank allocation/conflict operations. Floating-point arithmetic

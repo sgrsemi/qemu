@@ -1194,7 +1194,7 @@ static bool decode_nice(DisasContext *ctx, uint32_t opcode32)
      * (raised inside the helper when no plugin handles the insn)
      * can report the correct faulting instruction.
      */
-     if (ctx->cfg_ptr->tasman_rae &&
+     if (ctx->cfg_ptr->ext_xnice &&
          opcode7 == 0x2b && extract32(opcode32, 12, 3) == 7 &&
          extract32(opcode32, 25, 7) == 4) {
          translator_io_start(&ctx->base);

@@ -468,7 +468,7 @@ static bool tasman_rae_needed(void *opaque)
 {
     RISCVCPU *cpu = opaque;
 
-    return cpu->cfg.tasman_rae;
+    return cpu->cfg.ext_xnice;
 }
 
 static const VMStateDescription vmstate_tasman_rae = {
